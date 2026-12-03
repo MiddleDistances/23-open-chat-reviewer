@@ -121,7 +121,7 @@ describe("TimesheetCalendar helpers", () => {
     expect(screen.getByLabelText("Source device: Studio laptop")).toBeInTheDocument();
   });
 
-  it("computes a timestamp union only after the repository selection is applied", async () => {
+  it("auto-computes all repositories on load and recomputes custom selections on demand", async () => {
     const projects = [
       {
         project_id: 1,
@@ -195,10 +195,12 @@ describe("TimesheetCalendar helpers", () => {
       contributors: [],
       intervals: [],
     };
-    let computeInit: RequestInit | undefined;
+    const computeBodies: Array<{ financial_year: string; project_keys: string[] }> = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = input instanceof Request ? input.url : String(input);
-      if (path.includes("/api/timesheets/compute")) computeInit = init;
+      if (path.includes("/api/timesheets/compute") && init?.body) {
+        computeBodies.push(JSON.parse(String(init.body)));
+      }
       const payload = path.includes("/api/timesheets/calendar")
         ? calendar
         : path.includes("/api/timesheets/compute")
@@ -212,24 +214,26 @@ describe("TimesheetCalendar helpers", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     render(<TimesheetCalendar financialYear="2026-27" setFinancialYear={vi.fn()} />);
-    fireEvent.click(await screen.findByRole("button", { name: /Repo A/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Repo B/ }), { shiftKey: true });
 
-    expect(fetchMock).not.toHaveBeenCalledWith(
-      "/api/timesheets/compute",
-      expect.anything(),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Compute 2 repositories" }));
-
+    // Initial load automatically computes the all-repositories union.
     await waitFor(() => {
       expect(screen.getByText("combined human hours").parentElement).toHaveTextContent("3.0h");
     });
     expect(screen.getByText("overlap removed").parentElement).toHaveTextContent("1.0h");
-    const computeRequest = fetchMock.mock.calls.find(
-      ([input]) => String(input).includes("/api/timesheets/compute"),
-    );
-    expect(computeRequest).toBeDefined();
-    expect(JSON.parse(String(computeInit?.body))).toEqual({
+    expect(computeBodies).toEqual([{ financial_year: "2026-27", project_keys: [] }]);
+
+    // Selecting specific repositories waits for explicit recompute.
+    fireEvent.click(screen.getByRole("button", { name: /Repo A/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Repo B/ }), { shiftKey: true });
+    expect(computeBodies).toHaveLength(1);
+    expect(screen.getByText("Selection changed — recompute required")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Recompute 2 repositories" }));
+
+    await waitFor(() => {
+      expect(computeBodies).toHaveLength(2);
+    });
+    expect(computeBodies[1]).toEqual({
       financial_year: "2026-27",
       project_keys: ["repo-a-key", "repo-b-key"],
     });
