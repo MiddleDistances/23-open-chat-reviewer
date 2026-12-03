@@ -182,6 +182,8 @@ def list_sessions(
     provider: str | None = None,
     project: str | None = None,
     query: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
     limit: int = 100,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
@@ -199,6 +201,12 @@ def list_sessions(
         )
         pattern = f"%{query}%"
         parameters.extend([pattern] * 4)
+    if date_from:
+        clauses.append("COALESCE(s.ended_at, s.started_at)>=?")
+        parameters.append(date_from)
+    if date_to:
+        clauses.append("COALESCE(s.started_at, s.ended_at)<=?")
+        parameters.append(date_to)
     parameters.extend([min(max(limit, 1), 500), max(offset, 0)])
     rows = connection.execute(
         f"""
