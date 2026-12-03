@@ -371,3 +371,20 @@ def test_effective_activity_change_splits_a_work_interval(corpus) -> None:
         )
     assert {row["activity"] for row in rows if row["exact_seconds"]} == {"CORE-1", "CORE-2"}
     assert sum(row["exact_seconds"] for row in rows) == 3
+
+
+def test_allocate_slices_merges_unresolved_and_explicit_unallocated_segments():
+    from chatreview.timesheets import Segment, _allocate_slices
+
+    start = datetime(2026, 7, 18, 2, 0, tzinfo=UTC)
+    mid = datetime(2026, 7, 18, 2, 30, tzinfo=UTC)
+    end = datetime(2026, 7, 18, 3, 0, tzinfo=UTC)
+    segments = [
+        Segment("contributor:1", 1, None, start, end, event_ids={1}, event_times={1: start}),
+        Segment("contributor:1", 1, 256, mid, end, event_ids={2}, event_times={2: mid}),
+    ]
+    slices = _allocate_slices(segments, unallocated_id=256)
+    assert all(item.project_id == 256 for item in slices)
+    for prev, curr in zip(slices, slices[1:], strict=False):
+        assert prev.end <= curr.start
+    assert sum(int((item.end - item.start).total_seconds()) for item in slices) == 3600

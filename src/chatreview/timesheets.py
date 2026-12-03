@@ -950,21 +950,20 @@ def _segments(points: list[EventPoint]) -> list[Segment]:
 
 
 def _allocate_slices(segments: list[Segment], *, unallocated_id: int) -> list[Slice]:
-    grouped: defaultdict[tuple[str, int | None], list[Segment]] = defaultdict(list)
+    grouped: defaultdict[tuple[str, int], list[Segment]] = defaultdict(list)
     for segment in segments:
-        grouped[(segment.contributor_key, segment.project_id)].append(segment)
+        grouped[(segment.contributor_key, segment.project_id or unallocated_id)].append(segment)
     result: list[Slice] = []
-    for (contributor_key, source_project_id), project_segments in grouped.items():
+    for (contributor_key, project_id), project_segments in grouped.items():
         contributor_id = project_segments[0].contributor_id
-        project_id = source_project_id or unallocated_id
-        ambiguous = source_project_id is None
-        reason = "unresolved project" if ambiguous else None
         positive = [item for item in project_segments if item.end > item.start]
         boundaries = sorted({item.start for item in positive} | {item.end for item in positive})
         for start, end in zip(boundaries, boundaries[1:], strict=False):
             active = [item for item in positive if item.start <= start and item.end >= end]
             if not active or end <= start:
                 continue
+            ambiguous = all(item.project_id is None for item in active)
+            reason = "unresolved project" if ambiguous else None
             event_ids: set[int] = set()
             for segment in active:
                 if not segment.event_times:
@@ -990,11 +989,14 @@ def _allocate_slices(segments: list[Segment], *, unallocated_id: int) -> list[Sl
             )
         # Preserve isolated evidence at zero duration without duplicating identical
         # repository clock points from parallel root chats.
-        isolated: defaultdict[datetime, set[int]] = defaultdict(set)
+        isolated: defaultdict[datetime, list[Segment]] = defaultdict(list)
         for segment in project_segments:
             if segment.start == segment.end:
-                isolated[segment.start].update(segment.event_ids)
-        for timestamp, event_ids in isolated.items():
+                isolated[segment.start].append(segment)
+        for timestamp, isolated_segments in isolated.items():
+            ambiguous = all(item.project_id is None for item in isolated_segments)
+            reason = "unresolved project" if ambiguous else None
+            event_ids = set().union(*(item.event_ids for item in isolated_segments))
             result.append(
                 Slice(
                     contributor_key,
