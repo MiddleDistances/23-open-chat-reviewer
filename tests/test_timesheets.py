@@ -388,3 +388,58 @@ def test_allocate_slices_merges_unresolved_and_explicit_unallocated_segments():
     for prev, curr in zip(slices, slices[1:], strict=False):
         assert prev.end <= curr.start
     assert sum(int((item.end - item.start).total_seconds()) for item in slices) == 3600
+
+
+def test_build_human_blocks_handles_isolated_touch_monitored_gap_and_project_split():
+    from chatreview.timesheets import HumanAnchor, build_human_blocks
+
+    day_start = datetime(2026, 7, 18, 0, 0, tzinfo=UTC)
+    day_end = datetime(2026, 7, 19, 0, 0, tzinfo=UTC)
+
+    def at(hour: int, minute: int = 0) -> datetime:
+        return datetime(2026, 7, 18, hour, minute, tzinfo=UTC)
+
+    anchors = [
+        # Isolated question at 02:00 -> should only get +-3m = 6m, not 1h
+        HumanAnchor(at(2, 0), "repo-a", "prompt"),
+        # Sustained block: 09:00, 09:10 (steer <=20m), 09:50 (monitored 40m with agent at 09:30)
+        HumanAnchor(at(9, 0), "repo-a", "prompt"),
+        HumanAnchor(at(9, 10), "repo-a", "prompt"),
+        HumanAnchor(at(9, 50), "repo-b", "commit"),
+    ]
+    exec_times = [at(9, 30), at(10, 5), at(11, 30)]  # 11:30 is unattended >15m tail -> capped at 10:05
+    blocks = build_human_blocks(anchors, exec_times, day_start=day_start, day_end=day_end)
+    assert len(blocks) == 2
+    # Isolated prompt = 6 minutes (360s)
+    assert blocks[0]["exact_seconds"] == 360
+    assert blocks[0]["projects"] == [{"project": "repo-a", "seconds": 360, "anchor_count": 1}]
+    # Second block: 08:57 to 10:05 = 68 minutes (4080s), split 2:1 between repo-a and repo-b
+    assert blocks[1]["exact_seconds"] == 68 * 60
+    assert sum(p["seconds"] for p in blocks[1]["projects"]) == blocks[1]["exact_seconds"]
+    assert blocks[1]["prompt_count"] == 2
+    assert blocks[1]["commit_count"] == 1
+
+
+def test_day_work_evidence_returns_three_layers_with_workday_notes(corpus):
+    from chatreview.review import save_review
+    from chatreview.timesheets import day_work_evidence
+
+    settings, _, _ = corpus
+    Ingestor(settings, [CodexAdapter(settings.codex_root)]).run()
+    with database(settings.database_url) as connection:
+        save_review(
+            connection,
+            target_type="workday",
+            target_key="2026-07-18",
+            label=None,
+            note="2h off-chat browser testing before afternoon sprint",
+            review_state="reviewed",
+        )
+        connection.commit()
+        evidence = day_work_evidence(
+            connection, datetime(2026, 7, 18, tzinfo=UTC).date(), timezone_name="UTC"
+        )
+    assert evidence["algorithm_version"] == 4
+    assert evidence["deliverables"]["human_prompts"] >= 1
+    assert evidence["blocks"]
+    assert evidence["off_chat_notes"][0]["note"] == "2h off-chat browser testing before afternoon sprint"

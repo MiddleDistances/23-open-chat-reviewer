@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import bisect
 import csv
 import hashlib
 import io
@@ -18,6 +19,11 @@ from chatreview.timezones import local_zone as _local_zone
 
 ALGORITHM_VERSION = 3
 INACTIVITY_GAP = timedelta(hours=1)
+HUMAN_STEER_GAP = timedelta(minutes=20)
+HUMAN_MONITOR_GAP = timedelta(minutes=60)
+HUMAN_TOUCH_PAD = timedelta(minutes=3)
+HUMAN_TAIL_CAP = timedelta(minutes=15)
+UNRECORDED_GAP_THRESHOLD = timedelta(minutes=30)
 
 
 @dataclass(slots=True)
@@ -1377,3 +1383,305 @@ def _financial_year_for_date(value: date) -> str:
 
 def _financial_year_label(start_year: int) -> str:
     return f"{start_year}-{str(start_year + 1)[-2:]}"
+
+
+@dataclass(frozen=True, slots=True)
+class HumanAnchor:
+    timestamp: datetime
+    project: str
+    kind: Literal["prompt", "commit"]
+
+
+def build_human_blocks(
+    anchors: list[HumanAnchor],
+    execution_times: list[datetime],
+    *,
+    day_start: datetime,
+    day_end: datetime,
+    steer_gap: timedelta = HUMAN_STEER_GAP,
+    monitor_gap: timedelta = HUMAN_MONITOR_GAP,
+    touch_pad: timedelta = HUMAN_TOUCH_PAD,
+    tail_cap: timedelta = HUMAN_TAIL_CAP,
+) -> list[dict[str, Any]]:
+    """Build non-overlapping human-anchored work blocks clipped to [day_start, day_end].
+
+    - Isolated human touch receives a bounded +-touch_pad credit (never a full hour).
+    - Consecutive human anchors <= steer_gap bridge continuously across all projects.
+    - Gaps in (steer_gap, monitor_gap] bridge when agent/Git execution occurred in between.
+    - Trailing agent-only execution after the last anchor before a break is capped at tail_cap.
+    - Each block's wall-clock seconds are split across active projects proportionally to
+      human anchors so per-project totals add up cleanly with no double-counting.
+    """
+    if not anchors:
+        return []
+    ordered = sorted(anchors, key=lambda item: item.timestamp)
+    exec_sorted = sorted(execution_times)
+
+    raw_blocks: list[tuple[datetime, datetime, list[HumanAnchor]]] = []
+    cur_start = ordered[0].timestamp - touch_pad
+    cur_end = ordered[0].timestamp + touch_pad
+    cur_anchors: list[HumanAnchor] = [ordered[0]]
+    last_ts = ordered[0].timestamp
+
+    for anchor in ordered[1:]:
+        gap = anchor.timestamp - last_ts
+        bridged = False
+        if gap <= steer_gap:
+            bridged = True
+        elif gap <= monitor_gap:
+            idx = bisect.bisect_right(exec_sorted, last_ts)
+            if idx < len(exec_sorted) and exec_sorted[idx] < anchor.timestamp:
+                bridged = True
+        if bridged:
+            cur_end = max(cur_end, anchor.timestamp + touch_pad)
+            cur_anchors.append(anchor)
+        else:
+            j = bisect.bisect_right(exec_sorted, last_ts + tail_cap) - 1
+            if j >= 0 and exec_sorted[j] > last_ts:
+                cur_end = max(cur_end, min(exec_sorted[j], last_ts + tail_cap))
+            raw_blocks.append((cur_start, cur_end, cur_anchors))
+            cur_start = anchor.timestamp - touch_pad
+            cur_end = anchor.timestamp + touch_pad
+            cur_anchors = [anchor]
+        last_ts = anchor.timestamp
+
+    j = bisect.bisect_right(exec_sorted, last_ts + tail_cap) - 1
+    if j >= 0 and exec_sorted[j] > last_ts:
+        cur_end = max(cur_end, min(exec_sorted[j], last_ts + tail_cap))
+    raw_blocks.append((cur_start, cur_end, cur_anchors))
+
+    merged: list[tuple[datetime, datetime, list[HumanAnchor]]] = []
+    for start, end, block_anchors in sorted(raw_blocks, key=lambda item: item[0]):
+        if merged and start <= merged[-1][1]:
+            m_start, m_end, m_anchors = merged[-1]
+            merged[-1] = (m_start, max(m_end, end), m_anchors + block_anchors)
+        else:
+            merged.append((start, end, list(block_anchors)))
+
+    result: list[dict[str, Any]] = []
+    for start, end, block_anchors in merged:
+        clipped_start = max(start, day_start)
+        clipped_end = min(end, day_end)
+        if clipped_end <= clipped_start:
+            continue
+        exact_seconds = int(round((clipped_end - clipped_start).total_seconds()))
+        in_day_anchors = [
+            item for item in block_anchors if day_start <= item.timestamp < day_end
+        ] or block_anchors
+        prompt_count = sum(1 for item in in_day_anchors if item.kind == "prompt")
+        commit_count = sum(1 for item in in_day_anchors if item.kind == "commit")
+        counts: defaultdict[str, int] = defaultdict(int)
+        for item in in_day_anchors:
+            counts[item.project or "Unallocated"] += 1
+        total_anchors = sum(counts.values())
+        projects = []
+        allocated = 0
+        ordered_projects = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].casefold()))
+        for idx, (proj, count) in enumerate(ordered_projects):
+            if idx == len(ordered_projects) - 1:
+                secs = max(0, exact_seconds - allocated)
+            else:
+                secs = int(round(exact_seconds * (count / total_anchors)))
+                allocated += secs
+            projects.append({"project": proj, "seconds": secs, "anchor_count": count})
+        result.append(
+            {
+                "started_at": clipped_start.isoformat(),
+                "ended_at": clipped_end.isoformat(),
+                "exact_seconds": exact_seconds,
+                "prompt_count": prompt_count,
+                "commit_count": commit_count,
+                "projects": projects,
+            }
+        )
+    return result
+
+
+def day_work_evidence(
+    connection: Session,
+    local_day: date,
+    *,
+    timezone_name: str | None = None,
+) -> dict[str, Any]:
+    """Return 3-layer workday evidence: human-anchored blocks, deliverables/gaps, and off-chat notes."""
+    zone = _local_zone(timezone_name)
+    day_start = datetime.combine(local_day, time.min, zone).astimezone(UTC)
+    day_end = datetime.combine(local_day + timedelta(days=1), time.min, zone).astimezone(UTC)
+    window_start = day_start - HUMAN_MONITOR_GAP
+    window_end = day_end + HUMAN_MONITOR_GAP
+
+    exec_times = [
+        _utc(row["timestamp"])
+        for row in connection.execute(
+            """
+            SELECT e.timestamp
+            FROM events e
+            WHERE e.canonical_event_id IS NULL
+              AND e.timestamp IS NOT NULL
+              AND e.timestamp >= ? AND e.timestamp < ?
+              AND e.event_type NOT IN ('compacted', 'parse-error')
+            ORDER BY e.timestamp
+            """,
+            (window_start, window_end),
+        )
+    ]
+
+    chat_anchors = [
+        HumanAnchor(
+            timestamp=_utc(row["timestamp"]),
+            project=str(row["project"] or "Unallocated"),
+            kind="prompt",
+        )
+        for row in connection.execute(
+            """
+            SELECT e.timestamp, COALESCE(p.name, s.project) AS project
+            FROM events e
+            JOIN sessions s ON s.id = e.session_id
+            LEFT JOIN projects p ON p.id = s.project_id
+            WHERE e.canonical_event_id IS NULL
+              AND e.timestamp IS NOT NULL
+              AND e.timestamp >= ? AND e.timestamp < ?
+              AND s.parent_session_id IS NULL
+              AND s.provider <> 'git'
+              AND e.event_type NOT IN ('compacted', 'parse-error')
+              AND EXISTS (
+                  SELECT 1 FROM text_units u
+                  JOIN contents c ON c.id = u.content_id
+                  WHERE u.event_id = e.id
+                    AND u.kind = 'user-message'
+                    AND length(trim(c.text)) > 0
+                    AND left(ltrim(c.text), 1) <> '<'
+              )
+            """,
+            (window_start, window_end),
+        )
+    ]
+
+    git_anchors = [
+        HumanAnchor(
+            timestamp=_utc(row["timestamp"]),
+            project=str(row["project"] or "Unallocated"),
+            kind="commit",
+        )
+        for row in connection.execute(
+            """
+            SELECT e.timestamp, COALESCE(p.name, s.project) AS project
+            FROM events e
+            JOIN sessions s ON s.id = e.session_id
+            LEFT JOIN projects p ON p.id = s.project_id
+            WHERE e.canonical_event_id IS NULL
+              AND e.timestamp IS NOT NULL
+              AND e.timestamp >= ? AND e.timestamp < ?
+              AND s.provider = 'git'
+              AND e.event_type = 'git_commit'
+            """,
+            (window_start, window_end),
+        )
+    ]
+
+    blocks = build_human_blocks(
+        chat_anchors + git_anchors,
+        exec_times,
+        day_start=day_start,
+        day_end=day_end,
+    )
+    total_seconds = sum(block["exact_seconds"] for block in blocks)
+    project_totals: defaultdict[str, int] = defaultdict(int)
+    for block in blocks:
+        for item in block["projects"]:
+            project_totals[item["project"]] += int(item["seconds"])
+
+    gaps: list[dict[str, Any]] = []
+    for prev, curr in zip(blocks, blocks[1:], strict=False):
+        prev_end = datetime.fromisoformat(prev["ended_at"])
+        curr_start = datetime.fromisoformat(curr["started_at"])
+        gap_seconds = int(round((curr_start - prev_end).total_seconds()))
+        if gap_seconds >= int(UNRECORDED_GAP_THRESHOLD.total_seconds()):
+            gaps.append(
+                {
+                    "started_at": prev["ended_at"],
+                    "ended_at": curr["started_at"],
+                    "gap_seconds": gap_seconds,
+                    "following_prompts": curr["prompt_count"],
+                    "following_projects": [p["project"] for p in curr["projects"][:3]],
+                }
+            )
+
+    episode_row = connection.execute(
+        """
+        SELECT COUNT(*) AS episodes_count,
+               COUNT(*) FILTER (WHERE error_count > 0) AS error_episodes
+        FROM episodes
+        WHERE started_at >= ? AND started_at < ?
+        """,
+        (day_start, day_end),
+    ).fetchone()
+    file_rows = connection.execute(
+        """
+        SELECT DISTINCT a.value
+        FROM artifacts a
+        JOIN events e ON e.id = a.event_id
+        WHERE e.canonical_event_id IS NULL
+          AND e.timestamp >= ? AND e.timestamp < ?
+          AND a.kind = 'file-path'
+        ORDER BY a.value
+        LIMIT 25
+        """,
+        (day_start, day_end),
+    ).fetchall()
+    file_count_row = connection.execute(
+        """
+        SELECT COUNT(DISTINCT a.value) AS count
+        FROM artifacts a
+        JOIN events e ON e.id = a.event_id
+        WHERE e.canonical_event_id IS NULL
+          AND e.timestamp >= ? AND e.timestamp < ?
+          AND a.kind = 'file-path'
+        """,
+        (day_start, day_end),
+    ).fetchone()
+
+    notes = [
+        dict(row)
+        for row in connection.execute(
+            """
+            SELECT a.id, a.note, a.review_state, a.updated_at, l.name AS label, l.color
+            FROM annotations a
+            LEFT JOIN labels l ON l.id = a.label_id
+            WHERE a.target_type = 'workday' AND a.target_key = ?
+            ORDER BY a.updated_at DESC, a.id DESC
+            """,
+            (local_day.isoformat(),),
+        ).fetchall()
+    ]
+
+    in_day_prompts = sum(1 for item in chat_anchors if day_start <= item.timestamp < day_end)
+    in_day_commits = sum(1 for item in git_anchors if day_start <= item.timestamp < day_end)
+
+    return {
+        "date": local_day.isoformat(),
+        "timezone": zone.key,
+        "algorithm_version": 4,
+        "parameters": {
+            "steer_gap_minutes": int(HUMAN_STEER_GAP.total_seconds() // 60),
+            "monitor_gap_minutes": int(HUMAN_MONITOR_GAP.total_seconds() // 60),
+            "touch_pad_minutes": int(HUMAN_TOUCH_PAD.total_seconds() // 60),
+            "tail_cap_minutes": int(HUMAN_TAIL_CAP.total_seconds() // 60),
+        },
+        "total_seconds": total_seconds,
+        "blocks": blocks,
+        "project_totals": [
+            {"project": proj, "seconds": secs}
+            for proj, secs in sorted(project_totals.items(), key=lambda kv: (-kv[1], kv[0].casefold()))
+        ],
+        "deliverables": {
+            "human_prompts": in_day_prompts,
+            "git_commits": in_day_commits,
+            "episodes_count": int(episode_row["episodes_count"]) if episode_row else 0,
+            "error_episodes": int(episode_row["error_episodes"]) if episode_row else 0,
+            "files_touched_count": int(file_count_row["count"]) if file_count_row else 0,
+            "sample_files": [str(row["value"]) for row in file_rows[:12]],
+        },
+        "unrecorded_gaps": gaps,
+        "off_chat_notes": notes,
+    }

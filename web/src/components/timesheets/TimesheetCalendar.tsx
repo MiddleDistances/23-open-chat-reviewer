@@ -19,6 +19,7 @@ import {
   formatHours,
   formatNumber,
 } from "../Common";
+import WorkdayEvidencePanel from "./WorkdayEvidencePanel";
 
 export interface TimesheetIntervalRow {
   id: number;
@@ -385,6 +386,8 @@ export function TimesheetCalendar({
         dateFrom={calendar.data.date_from}
         financialYear={financialYear}
       />
+
+      {selectedDate ? <WorkdayEvidencePanel date={selectedDate} /> : null}
 
       <section className="panel archive-panel archive-table-wrap timesheet-detail-panel">
         <div className="timesheet-section-heading compact">
