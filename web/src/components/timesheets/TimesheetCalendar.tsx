@@ -8,7 +8,7 @@ import {
   MessageSquareText,
   Monitor,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, queryString, useApi } from "../../api";
 import {
   Badge,
@@ -19,6 +19,7 @@ import {
   formatHours,
   formatNumber,
 } from "../Common";
+import WorkdayEvidencePanel from "./WorkdayEvidencePanel";
 
 export interface TimesheetIntervalRow {
   id: number;
@@ -135,15 +136,18 @@ const DAY_LABELS = ["", "Mon", "", "Wed", "", "Fri", ""];
 export function TimesheetCalendar({
   financialYear,
   setFinancialYear,
+  onCombinedChange,
 }: {
   financialYear: string;
   setFinancialYear: (value: string) => void;
+  onCombinedChange?: (combined: { exact_seconds: number; overlap_seconds: number; financial_year: string } | null) => void;
 }) {
   const [projectKeys, setProjectKeys] = useState<string[]>([]);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [combined, setCombined] = useState<AppliedCombinedTimesheet | null>(null);
   const [computeLoading, setComputeLoading] = useState(false);
   const [computeError, setComputeError] = useState<string | null>(null);
+  const autoComputedYearRef = useRef<string | null>(null);
   const calendar = useApi<CalendarResponse>(
     `/api/timesheets/calendar?${queryString({ financial_year: financialYear })}`,
   );
@@ -216,10 +220,10 @@ export function TimesheetCalendar({
     ? combined.result.intervals.filter((interval) => interval.date === selectedDate)
     : [];
 
-  async function computeSelection() {
+  const computeSelection = useCallback(async (overrideKeys?: string[]) => {
     setComputeLoading(true);
     setComputeError(null);
-    const requestedProjectKeys = [...effectiveProjectKeys];
+    const requestedProjectKeys = overrideKeys ? [...overrideKeys] : [...effectiveProjectKeys];
     try {
       const result = await api<CombinedTimesheetResponse>("/api/timesheets/compute", {
         body: JSON.stringify({
@@ -228,13 +232,36 @@ export function TimesheetCalendar({
         }),
         method: "POST",
       });
-      setCombined({ financialYear, requestedProjectKeys, result });
+      if (result && Array.isArray(result.days)) {
+        setCombined({ financialYear, requestedProjectKeys, result });
+      }
     } catch (reason) {
       setComputeError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setComputeLoading(false);
     }
-  }
+  }, [effectiveProjectKeys, financialYear]);
+
+  useEffect(() => {
+    if (!calendar.data || calendar.loading) return;
+    if (effectiveProjectKeys.length !== 0) return;
+    if (autoComputedYearRef.current === financialYear) return;
+    autoComputedYearRef.current = financialYear;
+    void computeSelection([]);
+  }, [calendar.data, calendar.loading, computeSelection, effectiveProjectKeys.length, financialYear]);
+
+  useEffect(() => {
+    if (!onCombinedChange) return;
+    if (combinedIsCurrent && combined) {
+      onCombinedChange({
+        exact_seconds: combined.result.exact_seconds,
+        overlap_seconds: combined.result.overlap_seconds,
+        financial_year: combined.financialYear,
+      });
+    } else {
+      onCombinedChange(null);
+    }
+  }, [combined, combinedIsCurrent, onCombinedChange]);
 
   if (calendar.loading) return <Loading label="Building the daily work calendar" />;
   if (calendar.error) return <ErrorNotice message={calendar.error} />;
@@ -359,6 +386,8 @@ export function TimesheetCalendar({
         dateFrom={calendar.data.date_from}
         financialYear={financialYear}
       />
+
+      {selectedDate ? <WorkdayEvidencePanel date={selectedDate} /> : null}
 
       <section className="panel archive-panel archive-table-wrap timesheet-detail-panel">
         <div className="timesheet-section-heading compact">

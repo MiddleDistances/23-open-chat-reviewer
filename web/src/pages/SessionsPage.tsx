@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import { queryString, useApi } from "../api";
 import AnnotationPanel from "../components/AnnotationPanel";
 import { Badge, EmptyState, ErrorNotice, Loading, PageHeader, ProviderOptions, formatDate, formatNumber, projectName } from "../components/Common";
+import { CopyHandoffButton, buildSessionHandoffPrompt } from "../components/HandoffPrompt";
 import Transcript from "../components/Transcript";
 import type { EventRecord, Session } from "../types";
 
@@ -42,6 +43,7 @@ function SessionDetail({ sessionId }: { sessionId: number }) {
     <div className="detail-back"><Link to="/sessions"><ArrowLeft size={14} />All sessions</Link></div>
     <PageHeader eyebrow={`${session.provider} session`} title={session.title || projectName(session.project)}>
       <Link className="button button-primary" to={`/trace/${sessionId}`}><Waypoints size={15} />Visualise chat</Link>
+      <CopyHandoffButton getPrompt={() => buildSessionHandoffPrompt(session, events)} label="Copy handoff" />
       <a className="button" href={`/api/export?format=markdown&session_id=${sessionId}`}><MessageSquareText size={15} />Export evidence</a>
     </PageHeader>
     <section className="session-summary panel"><div><small>Session ID</small><code>{session.external_id}</code></div><div><small>Workspace</small><strong>{session.cwd ?? session.project ?? "Unknown"}</strong></div><div><small>Span</small><strong>{formatDate(session.started_at)} — {formatDate(session.ended_at)}</strong></div><div><small>Scale</small><strong>{formatNumber(session.event_count)} events · {formatNumber(session.text_unit_count)} texts</strong></div></section>
