@@ -117,3 +117,39 @@ def test_actionable_error_classifier_rejects_failure_prose_and_code() -> None:
     assert not is_reportable_error_signature("scheduleError: string | null;")
     assert not is_reportable_error_signature("The services are not failed: workers are active")
     assert is_reportable_error_signature("ModuleNotFoundError: No module named 'psycopg2'")
+
+
+def test_claude_parses_cowork_audit_jsonl_fallback() -> None:
+    adapter = ClaudeAdapter(Path("/tmp/claude"))
+    source = SourceSpec(
+        "claude",
+        Path("local-agent-mode-sessions/acct/ws/local_abc123/audit.jsonl"),
+        "session",
+    )
+    parsed = adapter.parse(
+        {
+            "type": "user",
+            "uuid": "evt-1",
+            "session_id": "sess-cowork-1",
+            "_audit_timestamp": "2026-06-08T04:08:47Z",
+            "message": {"role": "user", "content": "Review Mount Street workout"},
+        },
+        source,
+    )
+    assert parsed.session_external_id == "sess-cowork-1"
+    assert parsed.timestamp == "2026-06-08T04:08:47Z"
+    assert parsed.role == "user"
+    assert parsed.provider_event_id == "evt-1"
+    assert parsed.fragments[0].text == "Review Mount Street workout"
+
+    parsed_without_id = adapter.parse(
+        {
+            "type": "system",
+            "subtype": "init",
+            "cwd": "/Users/example/Coaching",
+            "_audit_timestamp": "2026-06-08T04:08:48Z",
+        },
+        source,
+    )
+    assert parsed_without_id.session_external_id == "local_abc123"
+    assert parsed_without_id.cwd == "/Users/example/Coaching"

@@ -25,7 +25,7 @@ Reuse guidance for selected variants was assessed on 2026-10-15 using `canetoad-
 {
   "audit": {
     "baseline": null,
-    "checked_at": "2026-10-26",
+    "checked_at": "2026-12-08",
     "coverage": [
       {
         "reason": "Selected implementation/caller/dependency slices reviewed in this round; most branch files uninspected.",
@@ -872,6 +872,13 @@ Reuse guidance for selected variants was assessed on 2026-10-15 using `canetoad-
         "state": "partial",
         "remote_freshness": "observed",
         "reason": "Remote main matched HEAD before publication; inspected listed working files and their ingestion/configuration callers only."
+      },
+      {
+        "ref": "refs/heads/main + reviewed Claude Desktop Cowork working files",
+        "revision": "0fcecb4358f7d11499833d7bb892e49353484911",
+        "state": "partial",
+        "remote_freshness": "observed",
+        "reason": "Inspected Claude adapter, CLI root-check callers, and provider unit tests for Claude Desktop Cowork local-agent-mode-sessions discovery only; unrelated worktree files excluded."
       }
     ],
     "limitations": [
@@ -4217,6 +4224,133 @@ Reuse guidance for selected variants was assessed on 2026-10-15 using `canetoad-
           "adoption_notes": [
             "Pull this source change, run uv sync --locked, and reuse the existing writer configuration.",
             "Use documented Mac command with --opencode-root for first sync; persist the root separately for future scheduled runs."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "claude-desktop-cowork-discovery",
+      "name": "Claude Desktop Cowork local-agent-mode-sessions discovery",
+      "purpose": "Discover and ingest local Claude Desktop Cowork session transcripts under local-agent-mode-sessions alongside standard Claude Code roots without duplicating audit logs.",
+      "kind": "pipeline",
+      "variants": [
+        {
+          "id": "working-claude-cowork-20261208",
+          "source": {
+            "revision": "0fcecb4358f7d11499833d7bb892e49353484911",
+            "refs": [
+              "refs/heads/main"
+            ],
+            "worktree": null,
+            "working_changes": [
+              {
+                "path": "src/chatreview/providers/claude.py",
+                "sha256": "df6fb4b6245c5efa8af28b061a461f1bc7a56a67b038a0408abdeb22b95fc33e",
+                "untracked": false
+              },
+              {
+                "path": "src/chatreview/cli.py",
+                "sha256": "60ea8bb931e7bb9012b0e11a927a2bc5e4a8c0dd8791ee848b61068ae66b9b93",
+                "untracked": false
+              },
+              {
+                "path": "tests/test_providers.py",
+                "sha256": "2277b524333085751d7e5b1abded02e5183fbbbefadbca43a694dcab0e5872e9",
+                "untracked": false
+              },
+              {
+                "path": "tests/test_multi_root_providers.py",
+                "sha256": "02c4a2e47c297a6f1842d2795cfe0c5c7e052db03040fd3e53a7d999a6b7a65a",
+                "untracked": false
+              }
+            ]
+          },
+          "baseline_relation": "same-tip",
+          "baseline_equivalence": "absent",
+          "maturity": "experimental",
+          "entrypoints": [
+            "ClaudeAdapter.discover/parse",
+            "claude_root_has_input",
+            "scripts/chatreview.sh sync --provider claude",
+            "scripts/chatreview.sh sources check / doctor"
+          ],
+          "inputs": [
+            "Read-only Claude Desktop application support root or local-agent-mode-sessions directory containing per-session .claude/projects/**/*.jsonl or audit.jsonl",
+            "Machine-local source-roots.json or CHATREVIEW_CLAUDE_ROOTS"
+          ],
+          "outputs": [
+            "SourceSpec records for native Cowork .claude/projects/**/*.jsonl (including subagents) or fallback audit.jsonl",
+            "ParsedRecord events preserving session_id/_audit_timestamp fallback fields"
+          ],
+          "dependencies": [
+            {
+              "name": "Existing ClaudeAdapter and PostgreSQL ingestion core",
+              "role": "No new packages; reuses existing JSONL ingestion and canonical event pipeline",
+              "version": null,
+              "version_kind": "unknown",
+              "evidence": [
+                {
+                  "path": "src/chatreview/providers/claude.py",
+                  "sha256": "df6fb4b6245c5efa8af28b061a461f1bc7a56a67b038a0408abdeb22b95fc33e",
+                  "untracked": false,
+                  "kind": "code",
+                  "note": "ClaudeAdapter Cowork local-agent-mode-sessions discovery, audit.jsonl fallback parsing, and claude_root_has_input helper."
+                }
+              ]
+            }
+          ],
+          "access": [
+            "Local read access to configured Claude Desktop support or local-agent-mode-sessions directories",
+            "Existing writer PostgreSQL credentials and CHATREVIEW_MACHINE_ID"
+          ],
+          "evidence": [
+            {
+              "path": "src/chatreview/providers/claude.py",
+              "sha256": "df6fb4b6245c5efa8af28b061a461f1bc7a56a67b038a0408abdeb22b95fc33e",
+              "untracked": false,
+              "kind": "code",
+              "note": "ClaudeAdapter Cowork local-agent-mode-sessions discovery, audit.jsonl fallback parsing, and claude_root_has_input helper."
+            },
+            {
+              "path": "src/chatreview/cli.py",
+              "sha256": "60ea8bb931e7bb9012b0e11a927a2bc5e4a8c0dd8791ee848b61068ae66b9b93",
+              "untracked": false,
+              "kind": "code",
+              "note": "CLI sources check and doctor wired to claude_root_has_input."
+            },
+            {
+              "path": "tests/test_providers.py",
+              "sha256": "2277b524333085751d7e5b1abded02e5183fbbbefadbca43a694dcab0e5872e9",
+              "untracked": false,
+              "kind": "test",
+              "note": "Unit test for Cowork audit.jsonl fallback parsing."
+            },
+            {
+              "path": "tests/test_multi_root_providers.py",
+              "sha256": "02c4a2e47c297a6f1842d2795cfe0c5c7e052db03040fd3e53a7d999a6b7a65a",
+              "untracked": false,
+              "kind": "test",
+              "note": "Unit test for Cowork discovery, audit deduplication, and unrelated-directory exclusion."
+            }
+          ],
+          "deployment": {
+            "status": "not-deployed",
+            "receipts": [],
+            "note": "Tested locally via ruff and pytest on 2026-12-08; macOS writer pull and sync not yet executed."
+          },
+          "runtime": {
+            "status": "unverified",
+            "checked_at": "2026-12-08",
+            "receipts": [],
+            "note": "Unit tests (uv run ruff check src tests and uv run pytest -q) passed on 2026-12-08; live macOS Cowork sync not yet demonstrated."
+          },
+          "limitations": [
+            "Covers local Claude Desktop Cowork transcripts under local-agent-mode-sessions only; standard cloud-hosted claude.ai web/desktop chats are not stored as local JSONL transcripts and are not ingested.",
+            "Ignores Cache, IndexedDB, scratch-workspaces, claude-code-sessions metadata JSON, uploads, and outputs.",
+            "Existing explicit source-roots.json configurations require adding the Claude Desktop root before scheduled writer runs discover Cowork sessions."
+          ],
+          "adoption_notes": [
+            "Pull this commit on the macOS writer, add ~/Library/Application Support/Claude to the claude list in .chatreview/source-roots.json, and run sources check / sync --provider claude."
           ]
         }
       ]

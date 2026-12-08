@@ -57,6 +57,20 @@ def extract_token_usage(data: dict[str, Any]) -> TokenUsage | None:
     return TokenUsage(model.strip(), tier, inp, out, total - hour, hour, read, message_id)
 
 
+COWORK_SESSIONS_DIR = "local-agent-mode-sessions"
+_COWORK_PRUNE_DIRS = frozenset({"uploads", "outputs", "node_modules", ".git"})
+
+
+def claude_root_has_input(root: Path) -> bool:
+    """Return whether ``root`` looks like a Claude Code or Claude Desktop Cowork root."""
+    return (
+        (root / "projects").is_dir()
+        or (root / "history.jsonl").is_file()
+        or (root / COWORK_SESSIONS_DIR).is_dir()
+        or (root.name == COWORK_SESSIONS_DIR and root.is_dir())
+    )
+
+
 class ClaudeAdapter(ProviderAdapter):
     name = "claude"
     parser_version = 3
@@ -69,24 +83,74 @@ class ClaudeAdapter(ProviderAdapter):
         found: list[SourceSpec] = []
         seen: set[tuple[Path, str]] = set()
         for root in self.roots:
-            projects = root / "projects"
-            if projects.exists():
-                for directory, names, files in os.walk(projects, followlinks=False):
-                    names.sort()
-                    for filename in sorted(files):
-                        if filename.endswith(".jsonl"):
-                            path = (Path(directory) / filename).resolve(strict=False)
-                            kind = source_kind(path, provider=self.name)
-                            key = (path, kind)
-                            if key not in seen:
-                                seen.add(key)
-                                found.append(SourceSpec(self.name, path, kind))
-            history = (root / "history.jsonl").resolve(strict=False)
-            key = (history, "history")
-            if history.is_file() and key not in seen:
-                seen.add(key)
-                found.append(SourceSpec(self.name, history, "history"))
+            self._discover_claude_dir(root, found, seen)
+            cowork_base = (
+                root
+                if root.name == COWORK_SESSIONS_DIR and root.is_dir()
+                else root / COWORK_SESSIONS_DIR
+            )
+            if cowork_base.is_dir():
+                self._discover_cowork_sessions(cowork_base, found, seen)
         return sorted(found, key=lambda item: str(item.path))
+
+    def _discover_claude_dir(
+        self,
+        claude_dir: Path,
+        found: list[SourceSpec],
+        seen: set[tuple[Path, str]],
+    ) -> bool:
+        """Discover ``projects/**/*.jsonl`` and ``history.jsonl`` under one ``.claude`` root."""
+        discovered_project_jsonl = False
+        projects = claude_dir / "projects"
+        if projects.is_dir():
+            for directory, names, files in os.walk(projects, followlinks=False):
+                names.sort()
+                for filename in sorted(files):
+                    if filename.endswith(".jsonl"):
+                        path = (Path(directory) / filename).resolve(strict=False)
+                        kind = source_kind(path, provider=self.name)
+                        key = (path, kind)
+                        discovered_project_jsonl = True
+                        if key not in seen:
+                            seen.add(key)
+                            found.append(SourceSpec(self.name, path, kind))
+        history = (claude_dir / "history.jsonl").resolve(strict=False)
+        key = (history, "history")
+        if history.is_file() and key not in seen:
+            seen.add(key)
+            found.append(SourceSpec(self.name, history, "history"))
+        return discovered_project_jsonl
+
+    def _discover_cowork_sessions(
+        self,
+        cowork_base: Path,
+        found: list[SourceSpec],
+        seen: set[tuple[Path, str]],
+    ) -> None:
+        """Discover Claude Desktop Cowork session transcripts without duplicating audit logs.
+
+        Each Cowork session directory may contain both ``.claude/projects/**/*.jsonl``
+        (native Claude Code transcripts) and ``audit.jsonl`` (an audit mirror of the same
+        session). Prefer the native ``.claude/projects`` transcripts and fall back to
+        ``audit.jsonl`` only when no native project transcript exists in that session dir.
+        """
+        for directory, names, files in os.walk(cowork_base, followlinks=False):
+            current = Path(directory)
+            names[:] = sorted(name for name in names if name not in _COWORK_PRUNE_DIRS)
+            has_claude_dir = ".claude" in names and (current / ".claude").is_dir()
+            has_audit = "audit.jsonl" in files
+            if not has_claude_dir and not has_audit:
+                continue
+            discovered_native = False
+            if has_claude_dir:
+                discovered_native = self._discover_claude_dir(current / ".claude", found, seen)
+                names.remove(".claude")
+            if has_audit and not discovered_native:
+                audit_path = (current / "audit.jsonl").resolve(strict=False)
+                key = (audit_path, "session")
+                if audit_path.is_file() and key not in seen:
+                    seen.add(key)
+                    found.append(SourceSpec(self.name, audit_path, "session"))
 
     def parse(self, data: dict[str, Any], source: SourceSpec) -> ParsedRecord:
         if source.source_kind == "history":
@@ -128,7 +192,11 @@ class ClaudeAdapter(ProviderAdapter):
         metadata = _selected_metadata(data)
         cwd = _string(data.get("cwd"))
         project = cwd or _project_from_path(source.path)
-        parent_session_id = _string(data.get("sessionId")) or _parent_session_from_path(source.path)
+        parent_session_id = (
+            _string(data.get("sessionId"))
+            or _string(data.get("session_id"))
+            or _parent_session_from_path(source.path)
+        )
         subagent_id = _subagent_from_path(source.path)
         session_id = (
             f"{parent_session_id}:subagent:{subagent_id}"
@@ -143,7 +211,7 @@ class ClaudeAdapter(ProviderAdapter):
             parent_session_external_id=parent_session_id if subagent_id else None,
             subtype=subtype,
             role=role or (event_type if event_type in {"user", "assistant", "system"} else None),
-            timestamp=_string(data.get("timestamp")),
+            timestamp=_string(data.get("timestamp")) or _string(data.get("_audit_timestamp")),
             provider_event_id=_string(data.get("uuid")) or _string(data.get("key")),
             parent_event_id=_string(data.get("parentUuid")),
             turn_id=_string(data.get("promptId")) or _string(data.get("requestId")),
@@ -352,6 +420,8 @@ def _decode_project_directory(encoded: str) -> str:
 def _session_from_path(path: Path) -> str:
     if path.name == "journal.jsonl":
         return f"journal:{path.parent.name}"
+    if path.name == "audit.jsonl":
+        return path.parent.name
     return path.stem
 
 
