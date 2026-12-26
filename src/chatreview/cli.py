@@ -194,13 +194,17 @@ def _provider_selection(provider: list[str] | None, *, include_git: bool) -> set
 
 def _source_root_has_input(provider: str, root: Path) -> bool:
     if provider == "codex":
-        return (root / "sessions").is_dir() or (root / "history.jsonl").is_file()
+        return (
+            (root / "sessions").is_dir()
+            or (root / "archived_sessions").is_dir()
+            or (root / "history.jsonl").is_file()
+        )
     if provider == "claude":
         return claude_root_has_input(root)
     if provider == "opencode":
         return (root / "opencode.db").is_file()
     if provider == "gemini":
-        return (root / "tmp").is_dir()
+        return (root / "tmp").is_dir() or (root / "antigravity" / "brain").is_dir()
     return root.is_dir()
 
 
@@ -546,7 +550,11 @@ def _doctor(
         ("Python >= 3.12", sys.version_info >= (3, 12), sys.version.split()[0], True),
     ]
     root_checks = {
-        "codex": lambda root: (root / "sessions").is_dir() or (root / "history.jsonl").is_file(),
+        "codex": lambda root: (
+            (root / "sessions").is_dir()
+            or (root / "archived_sessions").is_dir()
+            or (root / "history.jsonl").is_file()
+        ),
         "claude": claude_root_has_input,
         "gemini": lambda root: bool(GeminiAdapter(root).discover()),
         "opencode": lambda root: (root / "opencode.db").is_file(),

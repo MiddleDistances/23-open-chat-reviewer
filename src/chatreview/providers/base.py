@@ -193,7 +193,7 @@ class ProviderAdapter(ABC):
     def parse(self, data: dict[str, Any], source: SourceSpec) -> ParsedRecord:
         raise NotImplementedError
 
-    def record_format(self, source: SourceSpec) -> Literal["jsonl", "json-document"]:
+    def record_format(self, source: SourceSpec) -> Literal["jsonl", "json-document", "jsonl-zst"]:
         """Describe how one source file is divided into archived raw records."""
 
         del source

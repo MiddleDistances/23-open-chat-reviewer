@@ -153,3 +153,33 @@ def test_claude_parses_cowork_audit_jsonl_fallback() -> None:
     )
     assert parsed_without_id.session_external_id == "local_abc123"
     assert parsed_without_id.cwd == "/Users/example/Coaching"
+
+
+def test_codex_discovers_zst_and_archived_sessions_with_dedup(tmp_path: Path) -> None:
+    root = tmp_path / "codex"
+    day = root / "sessions" / "2026" / "11" / "15"
+    archived = root / "archived_sessions"
+    day.mkdir(parents=True)
+    archived.mkdir(parents=True)
+
+    both_jsonl = day / "rollout-11111111-1111-1111-1111-111111111111.jsonl"
+    both_jsonl.write_text("", encoding="utf-8")
+    both_zst = day / "rollout-11111111-1111-1111-1111-111111111111.jsonl.zst"
+    both_zst.write_bytes(b"placeholder")
+    only_zst = day / "rollout-22222222-2222-2222-2222-222222222222.jsonl.zst"
+    only_zst.write_bytes(b"placeholder")
+    arch_zst = archived / "rollout-33333333-3333-3333-3333-333333333333.jsonl.zst"
+    arch_zst.write_bytes(b"placeholder")
+
+    adapter = CodexAdapter(root)
+    sources = adapter.discover()
+    paths = [source.path for source in sources]
+    assert both_jsonl.resolve(strict=False) in paths
+    assert both_zst.resolve(strict=False) not in paths
+    assert only_zst.resolve(strict=False) in paths
+    assert arch_zst.resolve(strict=False) in paths
+
+    by_path = {source.path: source for source in sources}
+    assert adapter.record_format(by_path[both_jsonl.resolve(strict=False)]) == "jsonl"
+    assert adapter.record_format(by_path[only_zst.resolve(strict=False)]) == "jsonl-zst"
+    assert adapter.record_format(by_path[arch_zst.resolve(strict=False)]) == "jsonl-zst"

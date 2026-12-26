@@ -324,3 +324,112 @@ def test_deterministic_source_shards_cover_the_corpus_once(corpus) -> None:
     with database(settings.database_url, read_only=True) as connection:
         assert connection.execute("SELECT COUNT(*) FROM raw_records").fetchone()[0] == 10
         assert connection.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 10
+
+
+def test_codex_zst_ingestion_supersedes_incomplete_sibling_and_samples_inventory(
+    corpus, tmp_path
+) -> None:
+    import orjson
+    import zstandard
+
+    from chatreview.inventory import build_inventory
+
+    settings, _, _ = corpus
+    codex_root = tmp_path / "codex_zst"
+    day = codex_root / "sessions" / "2026" / "11" / "15"
+    day.mkdir(parents=True)
+
+    # First ingest an incomplete uncompressed file (no trailing newline).
+    sid_inc = "aaaaaaaa-bbbb-4ccc-8ddd-111111111111"
+    raw_lines = [
+        orjson.dumps(
+            {
+                "timestamp": "2026-11-15T01:00:00Z",
+                "type": "session_meta",
+                "payload": {"id": sid_inc, "cwd": "/work/zst-proj"},
+            }
+        ),
+        orjson.dumps(
+            {
+                "timestamp": "2026-11-15T01:00:05Z",
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "Recover compressed rollout"}],
+                },
+            }
+        ),
+    ]
+    plain_path = day / f"rollout-{sid_inc}.jsonl"
+    plain_path.write_bytes(raw_lines[0] + b"\n" + raw_lines[1])
+
+    from dataclasses import replace
+
+    zst_settings = replace(settings, codex_root=codex_root, codex_roots=(codex_root,))
+    ingestor = make_ingestor(zst_settings)
+    first = ingestor.run(providers={"codex"})
+    assert first.parse_errors == 0
+    with database(zst_settings.database_url, read_only=True) as connection:
+        row = connection.execute(
+            """
+            SELECT r.status FROM sources s
+            JOIN source_revisions r ON r.id = s.active_revision_id
+            WHERE s.path = ?
+            """,
+            (str(plain_path.resolve(strict=False)),),
+        ).fetchone()
+        assert row is not None and row["status"] == "partial"
+
+    # Now Codex compresses the file to .jsonl.zst and removes the .jsonl.
+    zst_path = day / f"rollout-{sid_inc}.jsonl.zst"
+    cctx = zstandard.ZstdCompressor()
+    zst_path.write_bytes(cctx.compress(b"\n".join(raw_lines) + b"\n"))
+    plain_path.unlink()
+
+    # Inventory deep scan handles .jsonl.zst cleanly.
+    inv = build_inventory(zst_settings, [CodexAdapter(codex_root)], deep=True)
+    assert inv["sample_parse_errors"] == []
+
+    # Re-run ingest: .jsonl.zst completes and supersedes the partial .jsonl revision.
+    second = make_ingestor(zst_settings).run(providers={"codex"})
+    assert second.parse_errors == 0
+    assert second.processed_files == 1
+    with database(zst_settings.database_url, read_only=True) as connection:
+        statuses = {
+            row["path"]: row["status"]
+            for row in connection.execute(
+                """
+                SELECT s.path, r.status FROM sources s
+                JOIN source_revisions r ON r.id = s.active_revision_id
+                WHERE s.provider = 'codex'
+                """
+            ).fetchall()
+        }
+        assert statuses[str(zst_path.resolve(strict=False))] == "complete"
+        assert statuses[str(plain_path.resolve(strict=False))] == "replaced"
+        zst_events = connection.execute(
+            """
+            SELECT COUNT(*) AS n FROM events e
+            JOIN sources s ON s.id = e.source_id
+            WHERE s.path = ?
+            """,
+            (str(zst_path.resolve(strict=False)),),
+        ).fetchone()
+        assert zst_events is not None and zst_events["n"] == 2
+
+    # Repeat run skips the unchanged .jsonl.zst.
+    third = make_ingestor(zst_settings).run(providers={"codex"})
+    assert third.skipped_files == 1
+
+    # Complete uncompressed sibling skips a newly appearing .jsonl.zst.
+    sid_done = "aaaaaaaa-bbbb-4ccc-8ddd-222222222222"
+    done_plain = day / f"rollout-{sid_done}.jsonl"
+    done_plain.write_bytes(raw_lines[0].replace(sid_inc.encode(), sid_done.encode()) + b"\n")
+    make_ingestor(zst_settings).run(providers={"codex"})
+    done_zst = day / f"rollout-{sid_done}.jsonl.zst"
+    done_zst.write_bytes(cctx.compress(done_plain.read_bytes()))
+    done_plain.unlink()
+    fourth = make_ingestor(zst_settings).run(providers={"codex"})
+    assert fourth.processed_files == 0
+    assert fourth.skipped_files == 2

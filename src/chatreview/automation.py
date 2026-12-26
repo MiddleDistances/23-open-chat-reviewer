@@ -69,7 +69,7 @@ def _semantic_status(
         SELECT id, run_key, profile, model_name, model_revision, dimensions,
                chunk_count, status, is_active, started_at, completed_at, error, config_json
         FROM semantic_runs
-        ORDER BY started_at DESC, id DESC
+        ORDER BY COALESCE(completed_at, started_at) DESC, started_at DESC, id DESC
         """
     ).fetchall()
     result: dict[str, dict[str, Any]] = {}

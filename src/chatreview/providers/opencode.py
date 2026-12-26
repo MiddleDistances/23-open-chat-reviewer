@@ -9,8 +9,10 @@ not to SQLite pages. Credentials, diagnostics and snapshot repositories are excl
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import sqlite3
+import time
 from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
@@ -35,30 +37,84 @@ class OpenCodeAdapter(ProviderAdapter):
     name = "opencode"
     parser_version = 1
 
-    def __init__(self, root: Path | Iterable[Path], archive_root: Path) -> None:
+    def __init__(
+        self,
+        root: Path | Iterable[Path],
+        archive_root: Path,
+        *,
+        exclude_dir_prefixes: Iterable[str] = (),
+        exclude_title_prefixes: Iterable[str] = (),
+    ) -> None:
         self.roots = normalize_adapter_roots(root)
         self.archive_root = archive_root.expanduser().resolve()
+        self.exclude_dir_prefixes = tuple(prefix for prefix in exclude_dir_prefixes if prefix)
+        self.exclude_title_prefixes = tuple(prefix for prefix in exclude_title_prefixes if prefix)
+
+    def _is_excluded(self, session: dict[str, Any]) -> bool:
+        directory = str(session.get("directory") or "")
+        title = str(session.get("title") or "")
+        if self.exclude_dir_prefixes and any(
+            directory.startswith(prefix) for prefix in self.exclude_dir_prefixes
+        ):
+            return True
+        if self.exclude_title_prefixes and any(
+            title.startswith(prefix) for prefix in self.exclude_title_prefixes
+        ):
+            return True
+        return False
 
     def prepare(self) -> list[SourceSpec]:
-        """Atomically refresh exports; unchanged sessions retain their mtime."""
+        """Incrementally refresh exports; unchanged sessions retain their mtime and skip queries."""
         self.archive_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        catalog_path = self.archive_root / "catalog.json"
         with (self.archive_root / ".export.lock").open("a+b") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            cached_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+            if catalog_path.is_file():
+                try:
+                    existing = orjson.loads(catalog_path.read_bytes())
+                except orjson.JSONDecodeError:
+                    existing = []
+                if isinstance(existing, list):
+                    for item in existing:
+                        if isinstance(item, dict) and isinstance(item.get("provenance"), dict):
+                            prov = item["provenance"]
+                            db_val = prov.get("database")
+                            sid_val = prov.get("session_id")
+                            if db_val and sid_val:
+                                cached_by_key[(str(db_val), str(sid_val))] = item
             sources = []
+            now_ms = int(time.time() * 1000)
             for root in self.roots:
                 database = root / "opencode.db"
                 if not database.is_file() or database.is_symlink():
                     continue
+                db_str = str(database)
                 with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
                     connection.row_factory = sqlite3.Row
                     connection.execute("PRAGMA query_only=ON")
                     connection.execute("BEGIN")
                     for session in connection.execute("SELECT * FROM session ORDER BY id"):
                         session = dict(session)
+                        if self._is_excluded(session):
+                            continue
                         sid = session["id"]
+                        time_updated = session.get("time_updated")
+                        path = self.archive_root / f"{stable_hash(db_str + ':' + sid)}.json"
+                        cached = cached_by_key.get((db_str, sid))
+                        if (
+                            cached is not None
+                            and time_updated is not None
+                            and cached.get("time_updated") == time_updated
+                            and cached.get("export_schema") == "chatreview.opencode.v1"
+                            and path.is_file()
+                            and (now_ms - int(time_updated)) > 60_000
+                        ):
+                            sources.append(cached)
+                            continue
                         payload = {
                             "schema": "chatreview.opencode.v1",
-                            "database": str(database),
+                            "database": db_str,
                             "session": session,
                             "messages": [
                                 dict(row)
@@ -74,20 +130,21 @@ class OpenCodeAdapter(ProviderAdapter):
                                 )
                             ],
                         }
-                        path = self.archive_root / f"{stable_hash(str(database) + ':' + sid)}.json"
                         _write_if_changed(path, orjson.dumps(payload, option=orjson.OPT_SORT_KEYS))
                         sources.append(
                             {
                                 "path": str(path),
+                                "time_updated": time_updated,
+                                "export_schema": "chatreview.opencode.v1",
                                 "provenance": {
-                                    "database": str(database),
+                                    "database": db_str,
                                     "session_id": sid,
                                     "format": "sqlite-row-export",
                                     "source_root": str(root),
                                 },
                             }
                         )
-            _write_if_changed(self.archive_root / "catalog.json", orjson.dumps(sources))
+            _write_if_changed(catalog_path, orjson.dumps(sources))
         return self.discover()
 
     def discover(self) -> list[SourceSpec]:
@@ -194,6 +251,28 @@ class OpenCodeAdapter(ProviderAdapter):
                 )
             )
         return records
+
+
+def opencode_exclude_prefixes_from_env() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Parse optional JSON array exclusion prefixes for OpenCode exports."""
+
+    return (
+        _parse_json_prefix_list("CHATREVIEW_OPENCODE_EXCLUDE_PREFIXES"),
+        _parse_json_prefix_list("CHATREVIEW_OPENCODE_EXCLUDE_TITLE_PREFIXES"),
+    )
+
+
+def _parse_json_prefix_list(env_name: str) -> tuple[str, ...]:
+    raw = os.environ.get(env_name, "").strip()
+    if not raw:
+        return ()
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{env_name} must be a JSON array of strings") from exc
+    if not isinstance(parsed, list) or not all(isinstance(item, str) for item in parsed):
+        raise ValueError(f"{env_name} must be a JSON array of strings")
+    return tuple(item for item in parsed if item)
 
 
 def _write_if_changed(path: Path, payload: bytes) -> None:
