@@ -1,6 +1,6 @@
 import { ArrowUpRight, Braces, CalendarDays, Search as SearchIcon, Sparkles } from "lucide-react";
-import { FormEvent, useState } from "react";
-import { Link } from "react-router-dom";
+import { FormEvent, useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { queryString, useApi } from "../api";
 import { Badge, EmptyState, ErrorNotice, Highlight, Loading, PageHeader, ProviderOptions, formatDate, projectName } from "../components/Common";
 import type { SearchResponse, SemanticRun } from "../types";
@@ -22,8 +22,16 @@ export function searchDateRange(range: SearchTimeRange, today = new Date()): { d
 }
 
 export default function SearchPage() {
-  const [input, setInput] = useState("");
-  const [query, setQuery] = useState("");
+  const [searchParams] = useSearchParams();
+  const urlQuery = (searchParams.get("q") ?? "").trim();
+  const [input, setInput] = useState(urlQuery);
+  const [query, setQuery] = useState(urlQuery);
+  useEffect(() => {
+    if (urlQuery) {
+      setInput(urlQuery);
+      setQuery(urlQuery);
+    }
+  }, [urlQuery]);
   const [mode, setMode] = useState("hybrid");
   const [provider, setProvider] = useState("");
   const [runKey, setRunKey] = useState("");

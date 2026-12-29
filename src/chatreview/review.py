@@ -102,8 +102,8 @@ def save_review(
     note: str | None,
     review_state: str = "reviewed",
 ) -> dict[str, Any]:
-    if target_type not in {"session", "event", "window", "episode"}:
-        raise ValueError("target_type must be session, event, window, or episode")
+    if target_type not in {"session", "event", "window", "episode", "workday"}:
+        raise ValueError("target_type must be session, event, window, episode, or workday")
     if review_state not in {"unreviewed", "reviewing", "reviewed"}:
         raise ValueError("review_state must be unreviewed, reviewing, or reviewed")
     label_id = None

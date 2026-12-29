@@ -972,7 +972,7 @@ class SemanticDeriver:
 
 
 class SemanticSearchService:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings
         self._run_id: int | None = None
         self._model: Any = None

@@ -334,3 +334,103 @@ def test_incomplete_gemini_document_remains_pending_until_valid(corpus, tmp_path
         assert [row["status"] for row in statuses] == ["replaced", "complete"]
         assert connection.execute("SELECT COUNT(*) FROM raw_records").fetchone()[0] == 1
         assert connection.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+
+
+def test_gemini_discovers_and_ingests_antigravity_transcripts(corpus, tmp_path: Path) -> None:
+    settings, _, _ = corpus
+    root = tmp_path / "gemini"
+    _gemini_fixture(root)
+
+    conv_id = "11112222-3333-4444-5555-666677778888"
+    transcript = (
+        root / "antigravity" / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    )
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-26T14:00:00Z",
+            "content": "Check coverage gaps",
+        },
+        {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-26T14:00:01Z",
+            "model": "gemini-4-neon-high",
+            "input_tokens": 1000,
+            "cache_read_tokens": 200,
+            "output_tokens": 150,
+            "thinking": "Inspecting repository files first.",
+            "tool_calls": [
+                {
+                    "name": "read_file",
+                    "args": {"Path": '"/home/alice/Documents/my-repo/src/app.py"'},
+                }
+            ],
+        },
+        {
+            "step_index": 2,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "exit_code": 2,
+            "created_at": "2026-12-26T14:00:02Z",
+            "content": "command failed",
+        },
+        {
+            "step_index": 3,
+            "source": "SYSTEM",
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "created_at": "2026-12-26T14:00:03Z",
+            "content": "task completed",
+        },
+        {
+            "step_index": 4,
+            "source": "SYSTEM",
+            "type": "CHECKPOINT",
+            "status": "DONE",
+            "created_at": "2026-12-26T14:00:04Z",
+            "content": "resuming from compaction",
+        },
+    ]
+    transcript.write_bytes(b"".join(orjson.dumps(item) + b"\n" for item in lines))
+
+    adapter = GeminiAdapter(root)
+    discovered = {item.path: item for item in adapter.discover()}
+    assert transcript.resolve(strict=False) in discovered
+    ag_source = discovered[transcript.resolve(strict=False)]
+    assert adapter.record_format(ag_source) == "jsonl"
+    assert ag_source.provenance["format"] == "antigravity-transcript"
+    assert ag_source.provenance["conversation_id"] == conv_id
+
+    parsed_plan = adapter.parse(lines[1], ag_source)
+    assert parsed_plan.role == "assistant"
+    assert parsed_plan.cwd == "/home/alice/Documents/my-repo"
+    assert parsed_plan.project == "/home/alice/Documents/my-repo"
+    assert parsed_plan.token_usage is not None
+    assert parsed_plan.token_usage.input_tokens == 1000
+    assert parsed_plan.token_usage.output_tokens == 150
+    assert parsed_plan.token_usage.cache_read_tokens == 200
+    assert {f.kind for f in parsed_plan.fragments} == {"reasoning", "tool-input"}
+
+    parsed_err = adapter.parse(lines[2], ag_source)
+    assert parsed_err.event_type == "tool_result"
+    assert parsed_err.fragments[0].is_error is True
+
+    updated = replace(settings, gemini_root=root, gemini_roots=(root,))
+    summary = Ingestor(updated, [adapter]).run(providers={"gemini"})
+    assert summary.parse_errors == 0
+    with database(updated.database_url, read_only=True) as connection:
+        sess = connection.execute(
+            "SELECT external_id, cwd, event_count FROM sessions WHERE provider='gemini' AND external_id=?",
+            (conv_id,),
+        ).fetchone()
+        assert sess is not None
+        assert sess["cwd"] == "/home/alice/Documents/my-repo"
+        assert sess["event_count"] == 5

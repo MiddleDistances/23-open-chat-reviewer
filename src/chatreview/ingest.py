@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -12,6 +13,7 @@ from typing import Any
 
 import orjson
 import psycopg
+import zstandard
 
 from chatreview.canonical import parsed_event_fingerprint
 from chatreview.config import Settings
@@ -558,7 +560,25 @@ class Ingestor:
                 self.progress(f"[{index}/{len(sources)}] {source.provider}: {source.path}")
                 source_key = (source.provider, source.source_kind, str(source.path))
                 source_row = source_snapshots.get(source_key)
+                sibling_row = None
+                if adapter.record_format(source) == "jsonl-zst":
+                    sibling_path = _uncompressed_zst_sibling_path(source.path)
+                    if sibling_path is not None:
+                        sibling_row = source_snapshots.get(
+                            (source.provider, source.source_kind, sibling_path)
+                        )
+                        if (
+                            not force
+                            and sibling_row is not None
+                            and sibling_row["status"] == "complete"
+                            and int(sibling_row["size_bytes"] or 0) > 0
+                        ):
+                            summary.skipped_files += 1
+                            skipped_source_ids.append(int(sibling_row["source_id"]))
+                            continue
                 if not force and self._source_is_unchanged(source, source_row):
+                    if sibling_row is not None and sibling_row["status"] != "complete":
+                        self._supersede_incomplete_sibling(connection, int(sibling_row["revision_id"]))
                     summary.skipped_files += 1
                     assert source_row is not None
                     skipped_source_ids.append(int(source_row["source_id"]))
@@ -588,6 +608,26 @@ class Ingestor:
                             f"({attempt + 1}/4) after {delay:.2f}s"
                         )
                         time.sleep(delay)
+                if (
+                    outcome["processed"]
+                    and sibling_row is not None
+                    and sibling_row["status"] != "complete"
+                ):
+                    zst_status = connection.execute(
+                        """
+                        SELECT r.status FROM sources s
+                        JOIN source_revisions r ON r.id=s.active_revision_id
+                        WHERE s.machine_id=? AND s.provider=? AND s.source_kind=? AND s.path=?
+                        """,
+                        (
+                            self.settings.machine_id,
+                            source.provider,
+                            source.source_kind,
+                            str(source.path),
+                        ),
+                    ).fetchone()
+                    if zst_status is not None and zst_status["status"] == "complete":
+                        self._supersede_incomplete_sibling(connection, int(sibling_row["revision_id"]))
                 summary.processed_files += int(outcome["processed"])
                 summary.skipped_files += int(outcome["skipped"])
                 summary.reparsed_files += int(outcome["reparsed"])
@@ -866,7 +906,9 @@ class Ingestor:
             self.progress(f"  unavailable: {exc}")
             return result
 
-        document_source = adapter.record_format(source) == "json-document"
+        record_format = adapter.record_format(source)
+        document_source = record_format == "json-document"
+        zst_source = record_format == "jsonl-zst"
         provenance_matches = (
             source_row is None
             or (source_row.get("provenance_json") or {}) == source.provenance
@@ -890,7 +932,9 @@ class Ingestor:
                 connection.commit()
                 result["skipped"] = True
                 return result
-            if document_source:
+            if zst_source:
+                new_revision = True
+            elif document_source:
                 aggregate_hash = _file_region_hash(source.path, 0, stat.st_size)
                 pending_matches = (
                     source_row["status"] == "partial"
@@ -964,7 +1008,49 @@ class Ingestor:
         error_count = int(source_row["error_count"] or 0) if source_row and not new_revision else 0
         try:
             document_pending = False
-            if document_source:
+            if zst_source:
+                with (
+                    source.path.open("rb") as raw_handle,
+                    zstandard.ZstdDecompressor().stream_reader(raw_handle) as zstd_reader,
+                    io.BufferedReader(zstd_reader) as handle,
+                ):
+                    batch = []
+                    decompressed_offset = 0
+                    while True:
+                        raw_line = handle.readline()
+                        if not raw_line:
+                            break
+                        byte_offset = decompressed_offset
+                        decompressed_offset += len(raw_line)
+                        if not raw_line.strip():
+                            continue
+                        line_no += 1
+                        result["bytes_read"] += len(raw_line)
+                        batch.append(RawLine(line_no, byte_offset, raw_line, stable_hash(raw_line)))
+                        if len(batch) >= self.batch_lines:
+                            error_count += self._process_batch(
+                                connection,
+                                source_id=source_id,
+                                revision_id=revision_id,
+                                source=source,
+                                adapter=adapter,
+                                batch=batch,
+                                result=result,
+                            )
+                            connection.commit()
+                            batch = []
+                    if batch:
+                        error_count += self._process_batch(
+                            connection,
+                            source_id=source_id,
+                            revision_id=revision_id,
+                            source=source,
+                            adapter=adapter,
+                            batch=batch,
+                            result=result,
+                        )
+                last_offset = stat.st_size
+            elif document_source:
                 raw_document = source.path.read_bytes()
                 observed_stat = source.path.stat()
                 stable_read = (
@@ -1280,6 +1366,19 @@ class Ingestor:
                 contents.setdefault(stable_hash(text), text)
         for content_hash in sorted(contents):
             self._upsert_content(connection, contents[content_hash])
+
+    @staticmethod
+    def _supersede_incomplete_sibling(connection: Session, revision_id: int) -> None:
+        connection.execute(
+            """
+            UPDATE source_revisions
+            SET status='replaced', pending_length=0, pending_hash=NULL,
+                closed_at=clock_timestamp(), updated_at=clock_timestamp()
+            WHERE id=? AND status <> 'complete'
+            """,
+            (revision_id,),
+        )
+        connection.commit()
 
     @staticmethod
     def _archive_raw_batch(
@@ -1857,14 +1956,27 @@ class _WorkerRequest:
     history_until: date | None
 
 
+def _uncompressed_zst_sibling_path(path: Path) -> str | None:
+    if path.name.endswith(".zst"):
+        return str(path)[:-4]
+    return None
+
+
 def _configured_adapters(settings: Settings) -> list[ProviderAdapter]:
     from chatreview.providers import ClaudeAdapter, CodexAdapter, GeminiAdapter, GitAdapter, OpenCodeAdapter
+    from chatreview.providers.opencode import opencode_exclude_prefixes_from_env
 
+    exclude_dirs, exclude_titles = opencode_exclude_prefixes_from_env()
     return [
         CodexAdapter(settings.roots_for("codex")),
         ClaudeAdapter(settings.roots_for("claude")),
         GeminiAdapter(settings.roots_for("gemini")),
-        OpenCodeAdapter(settings.roots_for("opencode"), settings.data_dir / "opencode-sources"),
+        OpenCodeAdapter(
+            settings.roots_for("opencode"),
+            settings.data_dir / "opencode-sources",
+            exclude_dir_prefixes=exclude_dirs,
+            exclude_title_prefixes=exclude_titles,
+        ),
         GitAdapter(settings.roots_for("git"), settings.git_sources_dir),
     ]
 

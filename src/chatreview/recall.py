@@ -7,11 +7,12 @@ The CLI/UI search contract remains in ``search``; this module serves agent recal
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
 from chatreview.db import Session
-from chatreview.search import SearchFilters, lexical_search
+from chatreview.search import SearchFilters, lexical_search, reciprocal_rank_fusion
 
 DISCOVERY_BUDGET = 12_000
 CONTEXT_BUDGET = 16_000
@@ -110,6 +111,53 @@ def _clip(value: Any, maximum: int) -> tuple[str, bool]:
     return text[:maximum], len(text) > maximum
 
 
+def _fetch_annotations(
+    connection: Session, target_type: str, target_keys: list[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """Batch-fetch bounded human labels and notes for stable archive target keys."""
+    keys = sorted({key for key in target_keys if key})
+    if not keys:
+        return {}
+    rows = connection.execute(
+        """
+        SELECT a.target_key, l.name AS label, a.note, a.review_state
+        FROM annotations a
+        LEFT JOIN labels l ON l.id=a.label_id
+        WHERE a.target_type=? AND a.target_key=ANY(?)
+        ORDER BY a.updated_at DESC, a.id DESC
+        """,
+        (target_type, keys),
+    ).fetchall()
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        bucket = grouped.setdefault(str(row["target_key"]), [])
+        if len(bucket) >= 5:
+            continue
+        entry: dict[str, Any] = {"review_state": row["review_state"]}
+        if row["label"]:
+            entry["label"] = str(row["label"])[:80]
+        if row["note"]:
+            note, _ = _clip(row["note"], 200)
+            entry["note"] = note
+        bucket.append(entry)
+    return grouped
+
+
+def _semantic_to_candidate(row: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a semantic window search row into a recall candidate."""
+    snippet = str(row.get("snippet") or "")
+    return {
+        **row,
+        "event_id": row.get("first_event_id"),
+        "event_key": row.get("window_key"),
+        "unit_key": None,
+        "role": None,
+        "kind": "semantic-window",
+        "text": snippet,
+        "snippet": snippet,
+    }
+
+
 def evidence_card(group: dict[str, Any]) -> dict[str, Any]:
     """Produce a verbatim discovery excerpt and an explicit original-event target."""
     row = group["row"]
@@ -125,7 +173,7 @@ def evidence_card(group: dict[str, Any]) -> dict[str, Any]:
         if _identity(copy) != _identity(row):
             alternate_rows.setdefault(_identity(copy), copy)
     alternates = [_reference(r) for r in list(alternate_rows.values())[:3]]
-    return {
+    card: dict[str, Any] = {
         **_reference(row), "anchor_event_id": row.get("event_id"),
         "relevance_rank": group["rank"],
         "lexical_score": max((r.get("lexical_score") or 0 for r in copies), default=0),
@@ -144,11 +192,20 @@ def evidence_card(group: dict[str, Any]) -> dict[str, Any]:
             "anchor_event_id": row.get("event_id"), "unit_key": row.get("unit_key"),
         },
     }
+    semantic_scores = [r["semantic_score"] for r in copies if r.get("semantic_score") is not None]
+    if semantic_scores:
+        card["semantic_score"] = max(semantic_scores)
+    if row.get("annotations"):
+        card["annotations"] = row["annotations"]
+    return card
 
 
 def compact_response(
     rows: list[dict[str, Any]], *, query: str, filters: dict[str, Any] | None = None,
     limit: int = 5, candidate_limit: int = MAX_CANDIDATES, budget: int = DISCOVERY_BUDGET,
+    source_mode: str = "lexical",
+    session_annotations: dict[Any, list[dict[str, Any]]] | None = None,
+    semantic_note: str | None = None,
 ) -> dict[str, Any]:
     """Group ranked candidates into conversations within a total JSON budget."""
     if budget < 512:
@@ -157,7 +214,7 @@ def compact_response(
     groups = dedupe_candidates(rows)
     result: dict[str, Any] = {
         "version": "compact-recall/v1", "query": query, "filters": filters or {},
-        "source_mode": "lexical", "candidate_count": len(rows),
+        "source_mode": source_mode, "candidate_count": len(rows),
         "ordering": "relevance first; recency only selects identical copies",
         "candidate_limit": candidate_limit, "candidate_limit_reached": len(rows) >= candidate_limit,
         "returned_conversations": 0, "returned_anchors": 0,
@@ -165,6 +222,8 @@ def compact_response(
         "response_truncated": False, "more_results_may_exist": bool(rows),
         "conversations": [],
     }
+    if semantic_note:
+        result["semantic_note"] = semantic_note
     # Enormous echoed caller metadata must not defeat even an empty-response budget.
     if serialized_size(result) > budget - 128:
         return {"version": "compact-recall/v1", "error": "metadata_exceeds_budget",
@@ -183,6 +242,8 @@ def compact_response(
                 omitted = True
                 continue
             conversation = {"session_id": sid, "anchors": []}
+            if session_annotations and session_annotations.get(sid):
+                conversation["annotations"] = session_annotations[sid]
             conversations[sid] = conversation
             result["conversations"].append(conversation)
         if len(conversation["anchors"]) >= 3:
@@ -216,29 +277,85 @@ def compact_response(
 def find_prior_work(
     connection: Session, query: str, *, provider: str | None = None,
     project: str | None = None, date_from: str | None = None, date_to: str | None = None,
-    limit: int = 5,
+    limit: int = 5, mode: str = "lexical",
+    semantic_search: Callable[..., list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
-    """Read capped lexical candidates and revision-local source completeness."""
+    """Read capped lexical or hybrid candidates, source completeness, and annotations."""
+    if mode not in {"lexical", "hybrid", "semantic"}:
+        raise ValueError("mode must be 'lexical', 'hybrid', or 'semantic'")
     filters = {"provider": provider, "project": project, "date_from": date_from, "date_to": date_to}
     if len(query) > 2000 or any(len(str(v)) > 512 for v in filters.values() if v):
         raise ValueError("query or filter exceeds recall input budget")
     limit = min(max(limit, 1), 20)
     cap = min(MAX_CANDIDATES, limit * 9)
+    search_filters = SearchFilters(**filters, include_reasoning=False)
     connection.execute("SET LOCAL statement_timeout = '10s'")
-    rows = lexical_search(
-        connection, query, filters=SearchFilters(**filters, include_reasoning=False), limit=cap,
-    )
+    lexical_rows: list[dict[str, Any]] = []
+    if mode in {"lexical", "hybrid"}:
+        lexical_rows = lexical_search(connection, query, filters=search_filters, limit=cap)
+    semantic_rows: list[dict[str, Any]] = []
+    semantic_note: str | None = None
+    effective_mode = mode
+    if mode in {"semantic", "hybrid"}:
+        if semantic_search is None:
+            semantic_note = "Semantic search is not configured; using lexical results."
+            effective_mode = "lexical" if mode == "hybrid" else "semantic"
+        else:
+            try:
+                raw_semantic = semantic_search(
+                    connection, query, filters=search_filters, limit=cap
+                )
+                semantic_rows = [_semantic_to_candidate(row) for row in raw_semantic]
+                if not semantic_rows and mode == "hybrid":
+                    effective_mode = "lexical"
+            except (ImportError, RuntimeError) as exc:
+                semantic_note = f"Semantic search unavailable ({exc}); fell back to lexical."
+                effective_mode = "lexical" if mode == "hybrid" else "semantic"
+    if mode == "hybrid" and semantic_rows:
+        rows = reciprocal_rank_fusion(lexical_rows, semantic_rows, limit=cap)
+    elif mode == "semantic":
+        rows = semantic_rows
+    else:
+        rows = lexical_rows
+    session_annotations: dict[Any, list[dict[str, Any]]] = {}
     if rows:
-        statuses = {
-            r["id"]: r["status"] for r in connection.execute(
-                """SELECT e.id, r.status FROM events e
-                JOIN source_revisions r ON r.id=e.source_revision_id WHERE e.id=ANY(?)""",
-                ([r["event_id"] for r in rows],),
-            )
+        event_ids = [r["event_id"] for r in rows if r.get("event_id") is not None]
+        if event_ids:
+            statuses = {
+                r["id"]: r["status"] for r in connection.execute(
+                    """SELECT e.id, r.status FROM events e
+                    JOIN source_revisions r ON r.id=e.source_revision_id WHERE e.id=ANY(?)""",
+                    (event_ids,),
+                )
+            }
+            for row in rows:
+                row["source_status"] = statuses.get(row.get("event_id"), "unknown")
+        event_annotations = _fetch_annotations(
+            connection, "event", [str(r["event_key"]) for r in rows if r.get("event_key")]
+        )
+        session_key_by_id = {
+            r["session_id"]: str(r["session_key"])
+            for r in rows
+            if r.get("session_id") is not None and r.get("session_key")
         }
+        sess_notes = _fetch_annotations(connection, "session", list(session_key_by_id.values()))
+        for sid, skey in session_key_by_id.items():
+            if skey in sess_notes:
+                session_annotations[sid] = sess_notes[skey]
         for row in rows:
-            row["source_status"] = statuses.get(row["event_id"], "unknown")
-    return compact_response(rows, query=query, filters=filters, limit=limit, candidate_limit=cap)
+            ekey = row.get("event_key")
+            if ekey and str(ekey) in event_annotations:
+                row["annotations"] = event_annotations[str(ekey)]
+    return compact_response(
+        rows,
+        query=query,
+        filters=filters,
+        limit=limit,
+        candidate_limit=cap,
+        source_mode=effective_mode,
+        session_annotations=session_annotations or None,
+        semantic_note=semantic_note,
+    )
 
 
 def read_prior_work(
@@ -277,7 +394,7 @@ def read_prior_work(
     ids.append(anchor_event_id)
     # Select bounded text in SQL; even giant tool records need not enter Python.
     rows = connection.execute(
-        """SELECT e.id AS event_id, e.timestamp, e.ordinal, e.role, e.subtype,
+        """SELECT e.id AS event_id, e.event_key, e.timestamp, e.ordinal, e.role, e.subtype,
         e.raw_record_id, rr.payload_hash AS provenance_hash, s.path AS source_path,
         r.status AS source_status, t.unit_key, t.kind, t.label, t.unit_index,
         c.char_count AS full_text_chars,
@@ -304,6 +421,17 @@ def read_prior_work(
         raise ValueError("unit_offset exceeds anchor units")
     if any(text_offset > (r["full_text_chars"] or 0) for r in selected):
         raise ValueError("text_offset exceeds selected unit text")
+    session_row = connection.execute(
+        "SELECT session_key FROM sessions WHERE id=?", (session_id,),
+    ).fetchone()
+    session_notes = (
+        _fetch_annotations(connection, "session", [str(session_row["session_key"])])
+        if session_row and session_row["session_key"]
+        else {}
+    )
+    event_notes = _fetch_annotations(
+        connection, "event", [str(r["event_key"]) for r in rows if r.get("event_key")]
+    )
     counts = connection.execute(
         "SELECT event_id, COUNT(*) AS count FROM text_units WHERE event_id=ANY(?) GROUP BY event_id",
         (ids,),
@@ -323,6 +451,8 @@ def read_prior_work(
         "neighborhood": {"before": before, "after": after,
                          "continuation": "Use a boundary event as the next anchor."},
     }
+    if session_row and session_notes.get(str(session_row["session_key"])):
+        result["session_annotations"] = session_notes[str(session_row["session_key"])]
     # Reserve space for explicit omitted-unit targets before prioritizing anchor text.
     ordered = sorted(rows, key=lambda r: (
         r["event_id"] != anchor_event_id,
@@ -331,8 +461,11 @@ def read_prior_work(
     ))
     for row in ordered:
         item = dict(row)
+        event_key = item.pop("event_key", None)
         item.pop("ordinal")
         item.pop("unit_index")
+        if event_key and event_notes.get(str(event_key)):
+            item["annotations"] = event_notes[str(event_key)]
         offset = text_offset if row["event_id"] == anchor_event_id and (
             unit_key is None or row["unit_key"] == unit_key
         ) else 0

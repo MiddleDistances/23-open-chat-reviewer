@@ -27,7 +27,7 @@ Reuse guidance for selected variants was assessed on 2026-10-15 using `canetoad-
 {
   "audit": {
     "baseline": null,
-    "checked_at": "2026-10-26",
+    "checked_at": "2026-12-26",
     "coverage": [
       {
         "reason": "Selected implementation/caller/dependency slices reviewed in this round; most branch files uninspected.",
@@ -888,6 +888,20 @@ Reuse guidance for selected variants was assessed on 2026-10-15 using `canetoad-
         "state": "partial",
         "reason": "MCP transport, tool registration and database pool reviewed on 2026-12-29.",
         "remote_freshness": "observed"
+      },
+      {
+        "ref": "refs/heads/main + reviewed Claude Desktop Cowork working files",
+        "revision": "0fcecb4358f7d11499833d7bb892e49353484911",
+        "state": "partial",
+        "remote_freshness": "observed",
+        "reason": "Inspected Claude adapter, CLI root-check callers, and provider unit tests for Claude Desktop Cowork local-agent-mode-sessions discovery only; unrelated worktree files excluded."
+      },
+      {
+        "ref": "refs/heads/main + reviewed coverage-hardening working files",
+        "revision": "bea5f29ca2e6296c21fb17a88468d1de66921546",
+        "state": "partial",
+        "remote_freshness": "observed",
+        "reason": "Inspected Codex zst, Antigravity transcript, OpenCode incremental export, inventory, CLI root checks, and semantic status ordering changes; unrelated dirty worktree files excluded."
       }
     ],
     "limitations": [
@@ -4339,6 +4353,385 @@ Reuse guidance for selected variants was assessed on 2026-10-15 using `canetoad-
           "adoption_notes": [
             "Pull this source change, run uv sync --locked, and reuse the existing writer configuration.",
             "Use documented Mac command with --opencode-root for first sync; persist the root separately for future scheduled runs."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "claude-desktop-cowork-discovery",
+      "name": "Claude Desktop Cowork local-agent-mode-sessions discovery",
+      "purpose": "Discover and ingest local Claude Desktop Cowork session transcripts under local-agent-mode-sessions alongside standard Claude Code roots without duplicating audit logs.",
+      "kind": "pipeline",
+      "variants": [
+        {
+          "id": "working-claude-cowork-20261208",
+          "source": {
+            "revision": "0fcecb4358f7d11499833d7bb892e49353484911",
+            "refs": [
+              "refs/heads/main"
+            ],
+            "worktree": null,
+            "working_changes": [
+              {
+                "path": "src/chatreview/providers/claude.py",
+                "sha256": "df6fb4b6245c5efa8af28b061a461f1bc7a56a67b038a0408abdeb22b95fc33e",
+                "untracked": false
+              },
+              {
+                "path": "src/chatreview/cli.py",
+                "sha256": "60ea8bb931e7bb9012b0e11a927a2bc5e4a8c0dd8791ee848b61068ae66b9b93",
+                "untracked": false
+              },
+              {
+                "path": "tests/test_providers.py",
+                "sha256": "2277b524333085751d7e5b1abded02e5183fbbbefadbca43a694dcab0e5872e9",
+                "untracked": false
+              },
+              {
+                "path": "tests/test_multi_root_providers.py",
+                "sha256": "02c4a2e47c297a6f1842d2795cfe0c5c7e052db03040fd3e53a7d999a6b7a65a",
+                "untracked": false
+              }
+            ]
+          },
+          "baseline_relation": "same-tip",
+          "baseline_equivalence": "absent",
+          "maturity": "experimental",
+          "entrypoints": [
+            "ClaudeAdapter.discover/parse",
+            "claude_root_has_input",
+            "scripts/chatreview.sh sync --provider claude",
+            "scripts/chatreview.sh sources check / doctor"
+          ],
+          "inputs": [
+            "Read-only Claude Desktop application support root or local-agent-mode-sessions directory containing per-session .claude/projects/**/*.jsonl or audit.jsonl",
+            "Machine-local source-roots.json or CHATREVIEW_CLAUDE_ROOTS"
+          ],
+          "outputs": [
+            "SourceSpec records for native Cowork .claude/projects/**/*.jsonl (including subagents) or fallback audit.jsonl",
+            "ParsedRecord events preserving session_id/_audit_timestamp fallback fields"
+          ],
+          "dependencies": [
+            {
+              "name": "Existing ClaudeAdapter and PostgreSQL ingestion core",
+              "role": "No new packages; reuses existing JSONL ingestion and canonical event pipeline",
+              "version": null,
+              "version_kind": "unknown",
+              "evidence": [
+                {
+                  "path": "src/chatreview/providers/claude.py",
+                  "sha256": "df6fb4b6245c5efa8af28b061a461f1bc7a56a67b038a0408abdeb22b95fc33e",
+                  "untracked": false,
+                  "kind": "code",
+                  "note": "ClaudeAdapter Cowork local-agent-mode-sessions discovery, audit.jsonl fallback parsing, and claude_root_has_input helper."
+                }
+              ]
+            }
+          ],
+          "access": [
+            "Local read access to configured Claude Desktop support or local-agent-mode-sessions directories",
+            "Existing writer PostgreSQL credentials and CHATREVIEW_MACHINE_ID"
+          ],
+          "evidence": [
+            {
+              "path": "src/chatreview/providers/claude.py",
+              "sha256": "df6fb4b6245c5efa8af28b061a461f1bc7a56a67b038a0408abdeb22b95fc33e",
+              "untracked": false,
+              "kind": "code",
+              "note": "ClaudeAdapter Cowork local-agent-mode-sessions discovery, audit.jsonl fallback parsing, and claude_root_has_input helper."
+            },
+            {
+              "path": "src/chatreview/cli.py",
+              "sha256": "60ea8bb931e7bb9012b0e11a927a2bc5e4a8c0dd8791ee848b61068ae66b9b93",
+              "untracked": false,
+              "kind": "code",
+              "note": "CLI sources check and doctor wired to claude_root_has_input."
+            },
+            {
+              "path": "tests/test_providers.py",
+              "sha256": "2277b524333085751d7e5b1abded02e5183fbbbefadbca43a694dcab0e5872e9",
+              "untracked": false,
+              "kind": "test",
+              "note": "Unit test for Cowork audit.jsonl fallback parsing."
+            },
+            {
+              "path": "tests/test_multi_root_providers.py",
+              "sha256": "02c4a2e47c297a6f1842d2795cfe0c5c7e052db03040fd3e53a7d999a6b7a65a",
+              "untracked": false,
+              "kind": "test",
+              "note": "Unit test for Cowork discovery, audit deduplication, and unrelated-directory exclusion."
+            }
+          ],
+          "deployment": {
+            "status": "not-deployed",
+            "receipts": [],
+            "note": "Tested locally via ruff and pytest on 2026-12-08; macOS writer pull and sync not yet executed."
+          },
+          "runtime": {
+            "status": "unverified",
+            "checked_at": "2026-12-08",
+            "receipts": [],
+            "note": "Unit tests (uv run ruff check src tests and uv run pytest -q) passed on 2026-12-08; live macOS Cowork sync not yet demonstrated."
+          },
+          "limitations": [
+            "Covers local Claude Desktop Cowork transcripts under local-agent-mode-sessions only; standard cloud-hosted claude.ai web/desktop chats are not stored as local JSONL transcripts and are not ingested.",
+            "Ignores Cache, IndexedDB, scratch-workspaces, claude-code-sessions metadata JSON, uploads, and outputs.",
+            "Existing explicit source-roots.json configurations require adding the Claude Desktop root before scheduled writer runs discover Cowork sessions."
+          ],
+          "adoption_notes": [
+            "Pull this commit on the macOS writer, add ~/Library/Application Support/Claude to the claude list in .chatreview/source-roots.json, and run sources check / sync --provider claude."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "archive-coverage-hardening",
+      "name": "Codex zst, Antigravity transcripts, incremental OpenCode export, and semantic status ordering",
+      "purpose": "Close archive coverage gaps across compressed/archived Codex rollouts, Antigravity transcripts, large OpenCode SQLite databases, and in-place semantic run status reporting.",
+      "kind": "pipeline",
+      "variants": [
+        {
+          "id": "working-coverage-hardening-20261226",
+          "source": {
+            "revision": "bea5f29ca2e6296c21fb17a88468d1de66921546",
+            "refs": [
+              "refs/heads/main"
+            ],
+            "worktree": null,
+            "working_changes": [
+              {
+                "path": "pyproject.toml",
+                "sha256": "e670c5657abaef2b7a4e8160e733768ac518f0c7ff733ca17e39c3b65ebe356e",
+                "untracked": false
+              },
+              {
+                "path": "src/chatreview/providers/base.py",
+                "sha256": "e3c1b6852728d550c06b746c2baadfc55872ff11f9fc3da991bafea30e326439",
+                "untracked": false
+              },
+              {
+                "path": "src/chatreview/providers/codex.py",
+                "sha256": "ff17815a84b43e5ee2b70750c88aa0f07904c6b48aa4a2054d995dfb3715b5d9",
+                "untracked": false
+              },
+              {
+                "path": "src/chatreview/providers/gemini.py",
+                "sha256": "accf30bdcc916df98e3ef1dca27b80e6f9a5d5f25da72d9f2d57d14952b98bdd",
+                "untracked": false
+              },
+              {
+                "path": "src/chatreview/providers/opencode.py",
+                "sha256": "4ccb13e29a05704b901fadb1ef119e56c4100be13edf2fa5453f49e1aa4ea700",
+                "untracked": false
+              },
+              {
+                "path": "src/chatreview/ingest.py",
+                "sha256": "efdfb75bc87df9a93a2241df13a3ff303935b451f38a8b94f2371df1684d6f8d",
+                "untracked": false
+              },
+              {
+                "path": "src/chatreview/inventory.py",
+                "sha256": "d00ae4f587db375a71dd2699074c4bf1a59221bc3655b3848eaac102fa2306eb",
+                "untracked": false
+              },
+              {
+                "path": "src/chatreview/automation.py",
+                "sha256": "09cf1d8b12d62a492a1957a3c99ac4ca1cc096a837f12ae7ea1f7c0e887d1982",
+                "untracked": false
+              },
+              {
+                "path": "src/chatreview/cli.py",
+                "sha256": "bd35f4657bb8b3418b70878ad9e5cac1e8406f4061b6563b3f081b1d26a7c3a5",
+                "untracked": false
+              },
+              {
+                "path": "tests/test_automation.py",
+                "sha256": "736f8a42f0f75d91185cee47bd54de216e6f9ca9b20ba9ee866ecc7719fb9d19",
+                "untracked": false
+              },
+              {
+                "path": "tests/test_gemini.py",
+                "sha256": "b307a45ec99913064dbeda45fb50f6ebf8e2812fe52a3b22003e9948d85e9ede",
+                "untracked": false
+              },
+              {
+                "path": "tests/test_ingest.py",
+                "sha256": "c55583f884ca2f5a18e3e9d00609e5251344aa049d5f4b8efb066d0f2ffa6928",
+                "untracked": false
+              },
+              {
+                "path": "tests/test_opencode.py",
+                "sha256": "04122fee15dd987b19888a5e475dbe44794b672b311bcb5faa75f3181ef0d564",
+                "untracked": false
+              },
+              {
+                "path": "tests/test_providers.py",
+                "sha256": "7074ef7c3129f46aa4e9c88b52d5bd9b96d9f301663c999fdf3b864ffa502124",
+                "untracked": false
+              }
+            ]
+          },
+          "baseline_relation": "same-tip",
+          "baseline_equivalence": "absent",
+          "maturity": "experimental",
+          "entrypoints": [
+            "CodexAdapter.discover/record_format",
+            "GeminiAdapter.discover/record_format/parse",
+            "OpenCodeAdapter.prepare/opencode_exclude_prefixes_from_env",
+            "Ingestor._run_shard/_ingest_source",
+            "automation_status"
+          ],
+          "inputs": [
+            "Codex sessions/ and archived_sessions/ containing .jsonl or .jsonl.zst rollouts",
+            "Antigravity brain/<conversation-id>/.system_generated/logs/transcript.jsonl",
+            "OpenCode SQLite opencode.db with optional CHATREVIEW_OPENCODE_EXCLUDE_PREFIXES and CHATREVIEW_OPENCODE_EXCLUDE_TITLE_PREFIXES JSON arrays"
+          ],
+          "outputs": [
+            "Streamed raw records and events from .jsonl.zst rollouts, superseding incomplete .jsonl siblings to replaced",
+            "Normalized Gemini provider sessions/events with workspace cwd inference and token usage for Antigravity transcripts",
+            "Incrementally cached OpenCode JSON session exports skipping excluded scratch/benchmark directories and titles",
+            "Semantic status reports ordering runs by COALESCE(completed_at, started_at) DESC"
+          ],
+          "dependencies": [
+            {
+              "name": "zstandard",
+              "role": "Streaming decompression of Codex .jsonl.zst rollout files",
+              "version": ">=0.23",
+              "version_kind": "declared",
+              "evidence": [
+                {
+                  "path": "pyproject.toml",
+                  "sha256": "e670c5657abaef2b7a4e8160e733768ac518f0c7ff733ca17e39c3b65ebe356e",
+                  "untracked": false,
+                  "kind": "config",
+                  "note": "Declared zstandard>=0.23 in project.dependencies."
+                }
+              ]
+            }
+          ],
+          "access": [
+            "Read-only access to local Codex, Gemini/Antigravity, and OpenCode roots",
+            "Existing writer PostgreSQL credentials and CHATREVIEW_MACHINE_ID"
+          ],
+          "evidence": [
+            {
+              "path": "pyproject.toml",
+              "sha256": "e670c5657abaef2b7a4e8160e733768ac518f0c7ff733ca17e39c3b65ebe356e",
+              "untracked": false,
+              "kind": "config",
+              "note": "Added zstandard>=0.23 dependency for streaming .jsonl.zst decompression."
+            },
+            {
+              "path": "src/chatreview/providers/base.py",
+              "sha256": "e3c1b6852728d550c06b746c2baadfc55872ff11f9fc3da991bafea30e326439",
+              "untracked": false,
+              "kind": "code",
+              "note": "Widened ProviderAdapter.record_format return type to include jsonl-zst."
+            },
+            {
+              "path": "src/chatreview/providers/codex.py",
+              "sha256": "ff17815a84b43e5ee2b70750c88aa0f07904c6b48aa4a2054d995dfb3715b5d9",
+              "untracked": false,
+              "kind": "code",
+              "note": "Discovers *.jsonl.zst and archived_sessions/ with same-directory .jsonl precedence."
+            },
+            {
+              "path": "src/chatreview/providers/gemini.py",
+              "sha256": "accf30bdcc916df98e3ef1dca27b80e6f9a5d5f25da72d9f2d57d14952b98bdd",
+              "untracked": false,
+              "kind": "code",
+              "note": "Discovers and parses Antigravity brain/<id>/.system_generated/logs/transcript.jsonl alongside Gemini CLI JSON documents."
+            },
+            {
+              "path": "src/chatreview/providers/opencode.py",
+              "sha256": "4ccb13e29a05704b901fadb1ef119e56c4100be13edf2fa5453f49e1aa4ea700",
+              "untracked": false,
+              "kind": "code",
+              "note": "Incremental time_updated caching with 60s recency grace window and env-configured dir/title exclusion prefixes."
+            },
+            {
+              "path": "src/chatreview/ingest.py",
+              "sha256": "efdfb75bc87df9a93a2241df13a3ff303935b451f38a8b94f2371df1684d6f8d",
+              "untracked": false,
+              "kind": "code",
+              "note": "Streaming jsonl-zst ingestion, complete-sibling skip, incomplete-sibling supersession to replaced, and OpenCode exclusion wiring."
+            },
+            {
+              "path": "src/chatreview/inventory.py",
+              "sha256": "d00ae4f587db375a71dd2699074c4bf1a59221bc3655b3848eaac102fa2306eb",
+              "untracked": false,
+              "kind": "code",
+              "note": "Deep/sampled inventory support for jsonl-zst sources."
+            },
+            {
+              "path": "src/chatreview/automation.py",
+              "sha256": "09cf1d8b12d62a492a1957a3c99ac4ca1cc096a837f12ae7ea1f7c0e887d1982",
+              "untracked": false,
+              "kind": "code",
+              "note": "Ordered semantic_runs by COALESCE(completed_at, started_at) DESC so in-place active refreshes outrank older failed runs."
+            },
+            {
+              "path": "src/chatreview/cli.py",
+              "sha256": "bd35f4657bb8b3418b70878ad9e5cac1e8406f4061b6563b3f081b1d26a7c3a5",
+              "untracked": false,
+              "kind": "code",
+              "note": "Updated Codex archived_sessions and Gemini antigravity/brain root readiness checks."
+            },
+            {
+              "path": "tests/test_automation.py",
+              "sha256": "736f8a42f0f75d91185cee47bd54de216e6f9ca9b20ba9ee866ecc7719fb9d19",
+              "untracked": false,
+              "kind": "test",
+              "note": "Regression test for semantic_runs completed_at ordering."
+            },
+            {
+              "path": "tests/test_gemini.py",
+              "sha256": "b307a45ec99913064dbeda45fb50f6ebf8e2812fe52a3b22003e9948d85e9ede",
+              "untracked": false,
+              "kind": "test",
+              "note": "Unit and ingestion test for Antigravity transcript.jsonl discovery, parsing, usage, and workspace inference."
+            },
+            {
+              "path": "tests/test_ingest.py",
+              "sha256": "c55583f884ca2f5a18e3e9d00609e5251344aa049d5f4b8efb066d0f2ffa6928",
+              "untracked": false,
+              "kind": "test",
+              "note": "Integration test for .jsonl.zst streaming ingestion, sibling supersession, skip, and inventory sampling."
+            },
+            {
+              "path": "tests/test_opencode.py",
+              "sha256": "04122fee15dd987b19888a5e475dbe44794b672b311bcb5faa75f3181ef0d564",
+              "untracked": false,
+              "kind": "test",
+              "note": "Tests for incremental cache reuse, recency re-export, and env-configured prefix exclusions."
+            },
+            {
+              "path": "tests/test_providers.py",
+              "sha256": "7074ef7c3129f46aa4e9c88b52d5bd9b96d9f301663c999fdf3b864ffa502124",
+              "untracked": false,
+              "kind": "test",
+              "note": "Unit test for Codex .jsonl.zst and archived_sessions discovery and dedup."
+            }
+          ],
+          "deployment": {
+            "status": "not-deployed",
+            "receipts": [],
+            "note": "Validated locally on 2026-12-26 prior to commit and rollout."
+          },
+          "runtime": {
+            "status": "unverified",
+            "checked_at": "2026-12-26",
+            "receipts": [],
+            "note": "Validated via ruff, pytest (285 tests), and web lint/test/build (70 tests) on 2026-12-26; live rollout follows commit."
+          },
+          "limitations": [
+            "OpenCode incremental cache skips sessions whose session.time_updated is unchanged and older than 60s; direct SQLite edits that do not bump time_updated will not trigger re-export.",
+            "Antigravity workspace inference extracts project roots from tool_calls arguments or USER_INPUT content paths when present; conversations without absolute project paths remain unattributed.",
+            "Codex .jsonl.zst archives are re-ingested atomically on mtime/size change rather than byte-offset resumed."
+          ],
+          "adoption_notes": [
+            "Run uv sync to install zstandard on every machine.",
+            "Optionally set CHATREVIEW_OPENCODE_EXCLUDE_PREFIXES and CHATREVIEW_OPENCODE_EXCLUDE_TITLE_PREFIXES on machines with large scratch/benchmark OpenCode databases."
           ]
         }
       ]

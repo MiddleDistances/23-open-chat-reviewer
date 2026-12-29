@@ -97,6 +97,7 @@ from chatreview.timesheets import (
     TimesheetFilters,
     build_timesheet,
     compute_combined_timesheet,
+    day_work_evidence,
     export_timesheet,
     latest_snapshot,
     list_timesheet_rows,
@@ -1119,6 +1120,11 @@ def create_app(settings: Settings) -> FastAPI:
                 )
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/timesheets/day-evidence")
+    def timesheet_day_evidence(day: date) -> dict[str, Any]:
+        with db(read_only=True) as connection:
+            return day_work_evidence(connection, day)
 
     @app.post("/api/timesheets/compute")
     def compute_timesheet(payload: CombinedTimesheetInput) -> dict[str, Any]:
