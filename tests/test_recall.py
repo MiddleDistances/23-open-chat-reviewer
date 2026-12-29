@@ -161,16 +161,17 @@ def test_new_tools_are_registered_alongside_legacy_tools(monkeypatch):
         def __init__(self, *args, **kwargs):
             pass
 
-        def tool(self, *, name):
+        def tool(self, *, name, annotations):
+            assert annotations.readOnlyHint
             names.append(name)
             return lambda function: function
 
-        def run(self):
-            pass
+        def run(self, *, transport):
+            assert transport == "stdio"
 
     monkeypatch.setattr(fastmcp, "FastMCP", Server)
     monkeypatch.setenv("CHATREVIEW_DATABASE_URL", "postgresql:///synthetic")
-    archive_mcp.main()
+    archive_mcp.main([])
     assert set(names) == {"archive_status", "search_archive", "find_conversations",
                           "get_conversation_trace", "get_recent_work",
                           "find_prior_work", "read_prior_work"}

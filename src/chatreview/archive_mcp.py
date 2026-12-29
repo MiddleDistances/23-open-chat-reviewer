@@ -7,8 +7,10 @@ and clamps its result size before returning it to an agent.
 
 from __future__ import annotations
 
+import argparse
 import os
 from datetime import date, datetime
+from functools import partial, wraps
 from typing import Any
 
 from chatreview.db import database
@@ -142,11 +144,19 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
-def main() -> None:
-    """Launch the optional local stdio MCP server."""
+def main(argv: list[str] | None = None) -> None:
+    """Launch the read-only MCP server over stdio or private loopback HTTP."""
+
+    parser = argparse.ArgumentParser(description="Read-only Open Chat Reviewer MCP server")
+    parser.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
+    parser.add_argument("--port", type=int, default=8766)
+    args = parser.parse_args(argv)
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
 
     try:
         from mcp.server.fastmcp import FastMCP
+        from mcp.types import ToolAnnotations
     except ImportError as exc:
         raise SystemExit("MCP support is not installed. Run: uv sync --extra mcp") from exc
 
@@ -163,15 +173,39 @@ def main() -> None:
             "model-authored guidance and must be checked against its linked session trace."
         ),
         json_response=True,
+        host="127.0.0.1",
+        port=args.port,
+        stateless_http=args.transport == "streamable-http",
     )
-    server.tool(name="archive_status")(reader.status)
-    server.tool(name="search_archive")(reader.search)
-    server.tool(name="find_conversations")(reader.sessions)
-    server.tool(name="get_conversation_trace")(reader.trace)
-    server.tool(name="get_recent_work")(reader.recent_work)
-    server.tool(name="find_prior_work")(reader.find_prior_work)
-    server.tool(name="read_prior_work")(reader.read_prior_work)
-    server.run()
+    tools = {
+        "archive_status": reader.status,
+        "search_archive": reader.search,
+        "find_conversations": reader.sessions,
+        "get_conversation_trace": reader.trace,
+        "get_recent_work": reader.recent_work,
+        "find_prior_work": reader.find_prior_work,
+        "read_prior_work": reader.read_prior_work,
+    }
+    if args.transport == "streamable-http":
+        import anyio
+
+        # FastMCP calls synchronous tools on the event loop. Share one queue
+        # across all HTTP tools and retain headroom in the eight-connection pool.
+        slots = anyio.CapacityLimiter(4)
+
+        def offload(method):
+            @wraps(method)
+            async def invoke(**kwargs: Any) -> Any:
+                return await anyio.to_thread.run_sync(partial(method, **kwargs), limiter=slots)
+
+            return invoke
+
+        tools = {name: offload(method) for name, method in tools.items()}
+
+    read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
+    for name, method in tools.items():
+        server.tool(name=name, annotations=read_only)(method)
+    server.run(transport=args.transport)
 
 
 if __name__ == "__main__":

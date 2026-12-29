@@ -43,6 +43,7 @@ semantic = [
   "umap-learn>=0.5.9",
 ]
 mcp = [
+  "anyio>=4.5,<5",
   "mcp>=1.12,<2",
 ]
 dev = [
