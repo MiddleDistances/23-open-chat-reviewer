@@ -2,9 +2,9 @@
 
 *Created: 2026-10-15*
 
-This consolidated capability inventory preserves dated atlas source audits and the selected reuse assessment update. It contains 7 capability families and 8 source variants.
+This consolidated capability inventory preserves dated atlas source audits and the selected reuse assessment update. It contains 9 capability families and 11 source variants.
 
-The 2026-12-29 MCP update adds optional loopback HTTP and startup checks. Other capability families retain their earlier audit dates.
+The 2026-12-29 integration preserves the coverage and recall variants, adds optional HTTP and polling recovery, and replaces orjson with msgspec. Historical audits retain their original scope.
 
 The document preserves committed and experimental variants so a reviewer can find reusable work before it reaches the default branch. It is a discovery snapshot, not proof of current checkout contents, runtime success, deployment, ownership, or access. Each variant has a `source_audit` object retaining the original audit date, method, baseline, coverage, limitations, and central document provenance.
 
@@ -13,10 +13,12 @@ The document preserves committed and experimental variants so a reviewer can fin
 | `opencode-sqlite-ingestion` | 1 | experimental |
 | `compact-recall` | 1 | unknown |
 | `incremental-source-checkpoints` | 1 | unknown |
-| `recall-mcp` | 2 | experimental |
+| `recall-mcp` | 3 | experimental |
 | `recall-skill-installer` | 1 | unknown |
 | `shared-timesheet-evidence` | 1 | unknown |
 | `versioned-token-costs` | 1 | unknown |
+| `claude-desktop-cowork-discovery` | 1 | experimental |
+| `archive-coverage-hardening` | 1 | experimental |
 
 The `source_audit.document_path` values point into the atlas audit tree and are historical evidence references. A future owner-side update should run the audit skill against the selected commit or reviewed working tree, retain its own source receipts, and update this document before commit/PR review. No automatic hook or CI updater is implied by this file.
 
@@ -27,7 +29,7 @@ Reuse guidance for selected variants was assessed on 2026-10-15 using `canetoad-
 {
   "audit": {
     "baseline": null,
-    "checked_at": "2026-12-26",
+    "checked_at": "2026-12-29",
     "coverage": [
       {
         "reason": "Selected implementation/caller/dependency slices reviewed in this round; most branch files uninspected.",
@@ -902,6 +904,13 @@ Reuse guidance for selected variants was assessed on 2026-10-15 using `canetoad-
         "state": "partial",
         "remote_freshness": "observed",
         "reason": "Inspected Codex zst, Antigravity transcript, OpenCode incremental export, inventory, CLI root checks, and semantic status ordering changes; unrelated dirty worktree files excluded."
+      },
+      {
+        "ref": "refs/heads/fix/mcp-tunnel-readiness",
+        "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+        "state": "partial",
+        "reason": "Scoped review of eight MCP tools, worker serialization, content fingerprints, dependency resolution and poll recovery.",
+        "remote_freshness": "not-applicable"
       }
     ],
     "limitations": [
@@ -2441,6 +2450,203 @@ Reuse guidance for selected variants was assessed on 2026-10-15 using `canetoad-
           },
           "limitations": [
             "Four active HTTP tools per process. Startup probes do not monitor later gateway outages."
+          ],
+          "adoption_notes": [
+            "See docs/MCP.md for the optional mcp extra, systemd prerequisites and delivery check."
+          ]
+        },
+        {
+          "id": "integrated-http-e80b854",
+          "source": {
+            "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+            "refs": [
+              "refs/heads/fix/mcp-tunnel-readiness"
+            ],
+            "worktree": null,
+            "working_changes": null
+          },
+          "baseline_relation": "descendant",
+          "baseline_equivalence": "different",
+          "maturity": "experimental",
+          "source_audit": {
+            "checked_at": "2026-12-29",
+            "baseline": {
+              "ref": "refs/remotes/origin/main",
+              "revision": "bee783975bf3e248c2aeabd33fcfca41cbce2e1f",
+              "selection_evidence": "Locally cached default or conventional ref; remote freshness and deployment unknown."
+            },
+            "method": "Scoped review of eight MCP tools, worker serialization, content fingerprints, dependency resolution and poll recovery."
+          },
+          "entrypoints": [
+            "scripts/chatreview-mcp.sh --transport streamable-http --port 18766",
+            "deploy/systemd/mcp/30-readiness.conf",
+            "deploy/systemd/mcp/open-chat-reviewer-tunnel-watch.timer"
+          ],
+          "inputs": [
+            "MCP tool calls against a PostgreSQL archive"
+          ],
+          "outputs": [
+            "Read-only results from eight tools including list_projects and hybrid discovery",
+            "Restart request on sustained polling failure for an active client"
+          ],
+          "dependencies": [
+            {
+              "name": "mcp",
+              "version": "1.30.0",
+              "version_kind": "resolved",
+              "role": "Stateless HTTP and stdio",
+              "evidence": [
+                {
+                  "kind": "code",
+                  "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+                  "path": "uv.lock"
+                }
+              ]
+            },
+            {
+              "name": "anyio",
+              "version": "4.14.2",
+              "version_kind": "resolved",
+              "role": "Bounded shared worker queue",
+              "evidence": [
+                {
+                  "kind": "code",
+                  "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+                  "path": "uv.lock"
+                }
+              ]
+            },
+            {
+              "name": "msgspec",
+              "version": "0.23.0",
+              "version_kind": "resolved",
+              "role": "Compact UTF-8 JSON for archive records and fingerprints, replacing orjson",
+              "evidence": [
+                {
+                  "kind": "code",
+                  "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+                  "path": "uv.lock"
+                }
+              ]
+            },
+            {
+              "name": "transformers",
+              "version": "5.25.0",
+              "version_kind": "resolved",
+              "role": "Optional semantic retrieval",
+              "evidence": [
+                {
+                  "kind": "code",
+                  "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+                  "path": "uv.lock"
+                }
+              ]
+            },
+            {
+              "name": "filelock",
+              "version": "4.3.0",
+              "version_kind": "resolved",
+              "role": "Model cache locking",
+              "evidence": [
+                {
+                  "kind": "code",
+                  "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+                  "path": "uv.lock"
+                }
+              ]
+            },
+            {
+              "name": "certifi",
+              "version": "2026.10.18",
+              "version_kind": "resolved",
+              "role": "CA bundle for HTTP clients",
+              "evidence": [
+                {
+                  "kind": "code",
+                  "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+                  "path": "uv.lock"
+                }
+              ]
+            },
+            {
+              "name": "setuptools",
+              "version": "84.1.0",
+              "version_kind": "resolved",
+              "role": "Packaging support",
+              "evidence": [
+                {
+                  "kind": "code",
+                  "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+                  "path": "uv.lock"
+                }
+              ]
+            }
+          ],
+          "access": [
+            "CHATREVIEW_DATABASE_URL and trusted loopback. Remote use requires a separately authenticated tunnel."
+          ],
+          "evidence": [
+            {
+              "kind": "code",
+              "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+              "path": "src/chatreview/archive_mcp.py"
+            },
+            {
+              "kind": "code",
+              "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+              "path": "src/chatreview/db.py"
+            },
+            {
+              "kind": "code",
+              "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+              "path": "src/chatreview/mcp_readiness.py"
+            },
+            {
+              "kind": "code",
+              "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+              "path": "deploy/systemd/mcp/30-readiness.conf"
+            },
+            {
+              "kind": "code",
+              "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+              "path": "tests/test_archive_mcp.py"
+            },
+            {
+              "kind": "code",
+              "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+              "path": "src/chatreview/tunnel_watch.py"
+            },
+            {
+              "kind": "code",
+              "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+              "path": "src/chatreview/canonical.py"
+            },
+            {
+              "kind": "code",
+              "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+              "path": "src/chatreview/ingest.py"
+            },
+            {
+              "kind": "code",
+              "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+              "path": "src/chatreview/semantic.py"
+            },
+            {
+              "kind": "code",
+              "revision": "e80b8543b05a4a6119966b0f96c97c43e1f01bed",
+              "path": "deploy/systemd/mcp/open-chat-reviewer-tunnel-watch.timer"
+            }
+          ],
+          "deployment": {
+            "status": "unknown",
+            "receipts": []
+          },
+          "runtime": {
+            "status": "not-checked",
+            "receipts": []
+          },
+          "limitations": [
+            "Four HTTP workers with serialized semantic inference. The optional timer requires systemd and local tunnel metrics. External gateway availability remains independent."
           ],
           "adoption_notes": [
             "See docs/MCP.md for the optional mcp extra, systemd prerequisites and delivery check."
