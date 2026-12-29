@@ -2,7 +2,9 @@
 
 *Created: 2026-10-15*
 
-This consolidated capability inventory preserves dated atlas source audits and the selected reuse assessment update. It contains 7 capability families and 7 source variants.
+This consolidated capability inventory preserves dated atlas source audits and the selected reuse assessment update. It contains 7 capability families and 8 source variants.
+
+The 2026-12-29 MCP update adds optional loopback HTTP and startup checks. Other capability families retain their earlier audit dates.
 
 The document preserves committed and experimental variants so a reviewer can find reusable work before it reaches the default branch. It is a discovery snapshot, not proof of current checkout contents, runtime success, deployment, ownership, or access. Each variant has a `source_audit` object retaining the original audit date, method, baseline, coverage, limitations, and central document provenance.
 
@@ -11,7 +13,7 @@ The document preserves committed and experimental variants so a reviewer can fin
 | `opencode-sqlite-ingestion` | 1 | experimental |
 | `compact-recall` | 1 | unknown |
 | `incremental-source-checkpoints` | 1 | unknown |
-| `recall-mcp` | 1 | experimental |
+| `recall-mcp` | 2 | experimental |
 | `recall-skill-installer` | 1 | unknown |
 | `shared-timesheet-evidence` | 1 | unknown |
 | `versioned-token-costs` | 1 | unknown |
@@ -872,6 +874,20 @@ Reuse guidance for selected variants was assessed on 2026-10-15 using `canetoad-
         "state": "partial",
         "remote_freshness": "observed",
         "reason": "Remote main matched HEAD before publication; inspected listed working files and their ingestion/configuration callers only."
+      },
+      {
+        "ref": "refs/heads/fix/mcp-tunnel-readiness",
+        "revision": "8a7632cb612b58f3ff42656659a84a80b5d5b27d",
+        "state": "partial",
+        "reason": "MCP transport, tool registration and database pool reviewed on 2026-12-29.",
+        "remote_freshness": "not-applicable"
+      },
+      {
+        "ref": "refs/remotes/origin/main",
+        "revision": "bee783975bf3e248c2aeabd33fcfca41cbce2e1f",
+        "state": "partial",
+        "reason": "MCP transport, tool registration and database pool reviewed on 2026-12-29.",
+        "remote_freshness": "observed"
       }
     ],
     "limitations": [
@@ -2309,6 +2325,112 @@ Reuse guidance for selected variants was assessed on 2026-10-15 using `canetoad-
           "source_family_document_path": "${SOURCE_HOME}/Documents/36-canetoad-data-atlas/docs/capability-audits/workspace/2026-10-15/repositories/23-open-chat-reviewer/CAPABILITIES.md",
           "source_family_name": "Bounded archive MCP interface",
           "source_family_purpose": "Expose bounded archive discovery/read tools over the recall implementation."
+        },
+        {
+          "id": "loopback-http-8a7632c",
+          "source": {
+            "revision": "8a7632cb612b58f3ff42656659a84a80b5d5b27d",
+            "refs": [
+              "refs/heads/fix/mcp-tunnel-readiness"
+            ],
+            "worktree": null,
+            "working_changes": null
+          },
+          "baseline_relation": "descendant",
+          "baseline_equivalence": "different",
+          "maturity": "experimental",
+          "source_audit": {
+            "checked_at": "2026-12-29",
+            "baseline": {
+              "ref": "refs/remotes/origin/main",
+              "revision": "bee783975bf3e248c2aeabd33fcfca41cbce2e1f",
+              "selection_evidence": "Locally cached default or conventional ref; remote freshness and deployment unknown."
+            },
+            "method": "Focused review of MCP launch, SQL access and tunnel startup. Other tips excluded from this maintenance pass."
+          },
+          "entrypoints": [
+            "scripts/chatreview-mcp.sh --transport streamable-http --port 18766",
+            "deploy/systemd/mcp/30-readiness.conf"
+          ],
+          "inputs": [
+            "MCP tool calls against a PostgreSQL archive"
+          ],
+          "outputs": [
+            "Read-only search, discovery and trace results",
+            "Startup readiness exit status"
+          ],
+          "dependencies": [
+            {
+              "name": "mcp",
+              "version": "1.29.1",
+              "version_kind": "resolved",
+              "role": "FastMCP transports",
+              "evidence": [
+                {
+                  "kind": "code",
+                  "path": "uv.lock",
+                  "revision": "8a7632cb612b58f3ff42656659a84a80b5d5b27d"
+                }
+              ]
+            },
+            {
+              "name": "anyio",
+              "version": "4.14.2",
+              "version_kind": "resolved",
+              "role": "Bounded worker threads",
+              "evidence": [
+                {
+                  "kind": "code",
+                  "path": "uv.lock",
+                  "revision": "8a7632cb612b58f3ff42656659a84a80b5d5b27d"
+                }
+              ]
+            }
+          ],
+          "access": [
+            "CHATREVIEW_DATABASE_URL and trusted loopback. Remote use requires a separately authenticated tunnel."
+          ],
+          "evidence": [
+            {
+              "kind": "code",
+              "path": "src/chatreview/archive_mcp.py",
+              "revision": "8a7632cb612b58f3ff42656659a84a80b5d5b27d"
+            },
+            {
+              "kind": "code",
+              "path": "src/chatreview/db.py",
+              "revision": "8a7632cb612b58f3ff42656659a84a80b5d5b27d"
+            },
+            {
+              "kind": "code",
+              "path": "src/chatreview/mcp_readiness.py",
+              "revision": "8a7632cb612b58f3ff42656659a84a80b5d5b27d"
+            },
+            {
+              "kind": "code",
+              "path": "deploy/systemd/mcp/30-readiness.conf",
+              "revision": "8a7632cb612b58f3ff42656659a84a80b5d5b27d"
+            },
+            {
+              "kind": "code",
+              "path": "tests/test_archive_mcp.py",
+              "revision": "8a7632cb612b58f3ff42656659a84a80b5d5b27d"
+            }
+          ],
+          "deployment": {
+            "status": "unknown",
+            "receipts": []
+          },
+          "runtime": {
+            "status": "not-checked",
+            "receipts": []
+          },
+          "limitations": [
+            "Four active HTTP tools per process. Startup probes do not monitor later gateway outages."
+          ],
+          "adoption_notes": [
+            "See docs/MCP.md for the optional mcp extra, systemd prerequisites and delivery check."
+          ]
         }
       ]
     },
