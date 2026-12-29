@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import replace
 from pathlib import Path
 
-import orjson
+import msgspec
 
 from chatreview.db import database
 from chatreview.ingest import Ingestor
@@ -30,7 +30,8 @@ def _source(root: Path) -> sqlite3.Connection:
     for mid, role in [("msg-1", "user"), ("msg-2", "assistant")]:
         connection.execute(
             "INSERT INTO message VALUES (?,?,1,1,?)",
-            (mid, "session-1", orjson.dumps({"role": role, "time": {"created": 1786894801000}}).decode()),
+            (mid, "session-1",
+             msgspec.json.encode({"role": role, "time": {"created": 1786894801000}}).decode()),
         )
     for pid, mid, part in [
         ("part-1", "msg-1", {"type": "text", "text": "Investigate wobbleprobe"}),
@@ -51,7 +52,8 @@ def _source(root: Path) -> sqlite3.Connection:
         ),
     ]:
         connection.execute(
-            "INSERT INTO part VALUES (?,?,?,1,1,?)", (pid, mid, "session-1", orjson.dumps(part).decode())
+            "INSERT INTO part VALUES (?,?,?,1,1,?)",
+            (pid, mid, "session-1", msgspec.json.encode(part).decode())
         )
     connection.commit()
     return connection
@@ -65,7 +67,7 @@ def test_live_wal_export_is_lossless_private_and_repeatable(tmp_path: Path) -> N
         sources = adapter.prepare()
         assert len(sources) == 1
         source = sources[0]
-        payload = orjson.loads(source.path.read_bytes())
+        payload = msgspec.json.decode(source.path.read_bytes())
         assert payload["parts"] == [
             dict(
                 zip(

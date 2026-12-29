@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import orjson
+import msgspec
 
 from chatreview.config import Settings
 from chatreview.db import Row, Session, database, ensure_vector_index
@@ -319,7 +319,7 @@ class SemanticDeriver:
                         "episode derivation is missing; run `chatreview episodes` first"
                     )
                 config["episode_generation"] = episode_generation["value"]
-            run_key = stable_hash(orjson.dumps(config, option=orjson.OPT_SORT_KEYS))[:24]
+            run_key = stable_hash(msgspec.json.encode(config, order="sorted"))[:24]
             output_dir = self.settings.derived_dir / run_key
             output_dir.mkdir(parents=True, exist_ok=True)
             existing = connection.execute(
@@ -555,7 +555,7 @@ class SemanticDeriver:
         config: dict[str, Any],
         options: DeriveOptions,
     ) -> int:
-        config_json = orjson.dumps(config, option=orjson.OPT_SORT_KEYS).decode()
+        config_json = msgspec.json.encode(config, order="sorted").decode()
         if existing:
             run_id = int(existing["id"])
             connection.execute("DELETE FROM semantic_windows WHERE run_id=?", (run_id,))
@@ -1609,7 +1609,7 @@ def corpus_revision(connection: Session) -> str:
         """
     ).fetchall()
     snapshot = [[row[key] for key in row.keys()] for row in rows]
-    return stable_hash(orjson.dumps(snapshot))
+    return stable_hash(msgspec.json.encode(snapshot))
 
 
 def semantic_run_freshness(connection: Session, run: dict[str, Any]) -> str:
@@ -1656,8 +1656,8 @@ def _config_json(value: Any) -> dict[str, Any]:
     if isinstance(value, dict):
         return value
     try:
-        parsed = orjson.loads(value)
-    except (orjson.JSONDecodeError, TypeError):
+        parsed = msgspec.json.decode(value)
+    except (msgspec.DecodeError, TypeError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
 

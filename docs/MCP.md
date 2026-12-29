@@ -76,3 +76,23 @@ The second rejects a running tunnel that failed startup. Each check tries up
 to 20 times before systemd retries with backoff. These checks run at startup.
 Verify delivery with an authenticated search through the tunnel. A local
 readiness response cannot establish gateway availability.
+
+### Optional ongoing polling check
+
+For clients that expose the Prometheus metric
+`commands_poll_last_successful_timestamp_seconds` on the same loopback port,
+install the user timer after configuring startup checks.
+
+```bash
+install -Dm600 src/chatreview/tunnel_watch.py \
+  ~/.local/libexec/open-chat-reviewer/tunnel_watch.py
+install -m600 deploy/systemd/mcp/open-chat-reviewer-tunnel-watch.{service,timer} \
+  ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now open-chat-reviewer-tunnel-watch.timer
+```
+
+Every two minutes it checks services active for at least ten minutes. Two
+checks fifteen seconds apart must both report failed readiness, unreachable
+health endpoints or a poll age over four minutes before a restart. A manual
+stop stays stopped. Missing metric names report an error for investigation.

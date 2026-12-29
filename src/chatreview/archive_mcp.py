@@ -14,7 +14,7 @@ from datetime import date, datetime
 from functools import partial, wraps
 from typing import Any, Literal
 
-from chatreview.db import Session, database
+from chatreview.db import Session, close_pools, database
 from chatreview.recall import find_prior_work, read_prior_work
 from chatreview.resume import list_resume_surfaces
 from chatreview.search import SearchFilters, corpus_stats, lexical_search, list_sessions
@@ -295,7 +295,10 @@ def main(argv: list[str] | None = None) -> None:
     read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
     for name, method in tools.items():
         server.tool(name=name, annotations=read_only)(method)
-    server.run(transport=args.transport)
+    try:
+        server.run(transport=args.transport)
+    finally:
+        close_pools()
 
 
 if __name__ == "__main__":

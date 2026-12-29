@@ -11,7 +11,7 @@ from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
 
-import orjson
+import msgspec
 import psycopg
 import zstandard
 
@@ -175,7 +175,7 @@ class _ProjectionBatchWriter:
 
                 event_fingerprint = parsed_event_fingerprint(source.provider, parsed)
                 provider_event_id = parsed.provider_event_id or stable_hash(
-                    orjson.dumps(
+                    msgspec.json.encode(
                         [
                             "derived-provider-event-v1",
                             source.provider,
@@ -815,7 +815,7 @@ class Ingestor:
         if adapter is None:
             raise DatabaseError(f"no provider adapter for archived source {source.provider}")
         try:
-            data = orjson.loads(raw_line)
+            data = msgspec.json.decode(raw_line)
             parsed_records = adapter.parse_many(data, source)
             if not parsed_records:
                 raise ValueError("provider returned no projected records")
@@ -1061,9 +1061,9 @@ class Ingestor:
                 result["bytes_read"] += len(raw_document)
                 try:
                     if stable_read:
-                        orjson.loads(raw_document)
+                        msgspec.json.decode(raw_document)
                     valid_json = stable_read
-                except orjson.JSONDecodeError:
+                except msgspec.DecodeError:
                     valid_json = False
                 if not valid_json:
                     document_pending = True
@@ -1286,7 +1286,7 @@ class Ingestor:
         parsed_items: list[tuple[RawLine, list[ParsedRecord] | None, str | None]] = []
         for item in batch:
             try:
-                data = orjson.loads(item.payload)
+                data = msgspec.json.decode(item.payload)
                 parsed = adapter.parse_many(data, source)
                 if not parsed:
                     raise ValueError("provider returned no projected records")
@@ -1328,8 +1328,8 @@ class Ingestor:
         retained: list[RawLine] = []
         for item in batch:
             try:
-                decoded = orjson.loads(item.payload)
-            except orjson.JSONDecodeError:
+                decoded = msgspec.json.decode(item.payload)
+            except msgspec.DecodeError:
                 retained.append(item)
                 continue
             result = self._raw_retention.apply(decoded)
@@ -1337,7 +1337,7 @@ class Ingestor:
                 retained.append(item)
                 continue
             ending = b"\n" if item.payload.endswith(b"\n") else b""
-            payload = orjson.dumps(result.value, option=orjson.OPT_SORT_KEYS) + ending
+            payload = msgspec.json.encode(result.value, order="sorted") + ending
             retained.append(
                 RawLine(
                     line_no=item.line_no,
@@ -1522,7 +1522,7 @@ class Ingestor:
         metadata_json = _postgres_json(parsed.metadata)
         event_fingerprint = parsed_event_fingerprint(source.provider, parsed)
         provider_event_id = parsed.provider_event_id or stable_hash(
-            orjson.dumps(
+            msgspec.json.encode(
                 [
                     "derived-provider-event-v1",
                     source.provider,
@@ -2188,7 +2188,7 @@ def _postgres_text(value: str | None) -> str | None:
 
 
 def _postgres_json(value: Any) -> str:
-    encoded = orjson.dumps(value, option=orjson.OPT_SORT_KEYS).decode()
+    encoded = msgspec.json.encode(value, order="sorted").decode()
     return encoded.replace("\\u0000", "\\ufffd")
 
 

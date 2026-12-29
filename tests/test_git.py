@@ -5,7 +5,7 @@ import subprocess
 from dataclasses import replace
 from pathlib import Path
 
-import orjson
+import msgspec
 
 from chatreview.db import database
 from chatreview.ingest import Ingestor
@@ -61,7 +61,7 @@ def _git_fixture(root: Path) -> tuple[Path, Path, str, str]:
 
 
 def _records(source: Path) -> list[dict]:
-    return [orjson.loads(line) for line in source.read_bytes().splitlines()]
+    return [msgspec.json.decode(line) for line in source.read_bytes().splitlines()]
 
 
 def test_git_discovers_projects_preserves_lineage_and_is_idempotent(tmp_path: Path) -> None:

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import date
 
-import orjson
+import msgspec
 
 from chatreview.db import database
 from chatreview.ingest import Ingestor, RawLine
@@ -103,7 +103,7 @@ def test_redacted_raw_reasoning_is_transformed_before_archive_persistence(corpus
     settings, codex_session, _ = corpus
     settings = replace(settings, raw_reasoning_retention="redact")
     ingestor = make_ingestor(settings)
-    raw = orjson.dumps(
+    raw = msgspec.json.encode(
         {
             "type": "response_item",
             "payload": {
@@ -120,7 +120,7 @@ def test_redacted_raw_reasoning_is_transformed_before_archive_persistence(corpus
         [RawLine(1, 0, raw, stable_hash(raw))],
     )
 
-    stored = orjson.loads(retained[0].payload)
+    stored = msgspec.json.decode(retained[0].payload)
     assert stored["payload"]["encrypted_content"] == "[redacted encrypted reasoning]"
     assert stored["payload"]["encrypted_content_redacted"] is True
     assert stored["payload"]["summary"][0]["text"] == "Readable summary"
@@ -133,7 +133,7 @@ def test_append_resumes_without_reparsing(corpus) -> None:
     make_ingestor(settings).run()
     with codex_session.open("ab") as handle:
         handle.write(
-            orjson.dumps(
+            msgspec.json.encode(
                 {
                     "timestamp": "2026-07-18T02:00:04Z",
                     "type": "event_msg",
@@ -161,7 +161,7 @@ def test_raw_provenance_round_trip(corpus) -> None:
     assert raw is not None
     assert raw["available"] is True
     assert raw["valid"] is True
-    assert orjson.loads(raw["raw"])["type"] == "response_item"
+    assert msgspec.json.decode(raw["raw"])["type"] == "response_item"
 
 
 def test_replaced_source_opens_a_revision_without_losing_history(corpus) -> None:
@@ -180,7 +180,7 @@ def test_replaced_source_opens_a_revision_without_losing_history(corpus) -> None
 def test_incomplete_final_line_remains_pending_until_completed(corpus) -> None:
     settings, codex_session, _ = corpus
     make_ingestor(settings).run()
-    partial = orjson.dumps(
+    partial = msgspec.json.encode(
         {
             "timestamp": "2026-07-18T02:00:04Z",
             "type": "event_msg",
@@ -231,7 +231,7 @@ def test_nul_characters_stay_exact_in_raw_bytes_and_are_safe_in_projections(corp
     settings, codex_session, _ = corpus
     with codex_session.open("ab") as handle:
         handle.write(
-            orjson.dumps(
+            msgspec.json.encode(
                 {
                     "timestamp": "2026-07-18T02:00:04Z",
                     "type": "response_item",
@@ -268,7 +268,7 @@ def test_oversized_text_is_complete_and_searchable_in_bounded_fragments(corpus) 
     output = ("large tool evidence: " * 70_000) + "terminal_unique_marker"
     with codex_session.open("ab") as handle:
         handle.write(
-            orjson.dumps(
+            msgspec.json.encode(
                 {
                     "timestamp": "2026-07-18T02:00:04Z",
                     "type": "response_item",
@@ -329,7 +329,7 @@ def test_deterministic_source_shards_cover_the_corpus_once(corpus) -> None:
 def test_codex_zst_ingestion_supersedes_incomplete_sibling_and_samples_inventory(
     corpus, tmp_path
 ) -> None:
-    import orjson
+    import msgspec
     import zstandard
 
     from chatreview.inventory import build_inventory
@@ -342,14 +342,14 @@ def test_codex_zst_ingestion_supersedes_incomplete_sibling_and_samples_inventory
     # First ingest an incomplete uncompressed file (no trailing newline).
     sid_inc = "aaaaaaaa-bbbb-4ccc-8ddd-111111111111"
     raw_lines = [
-        orjson.dumps(
+        msgspec.json.encode(
             {
                 "timestamp": "2026-11-15T01:00:00Z",
                 "type": "session_meta",
                 "payload": {"id": sid_inc, "cwd": "/work/zst-proj"},
             }
         ),
-        orjson.dumps(
+        msgspec.json.encode(
             {
                 "timestamp": "2026-11-15T01:00:05Z",
                 "type": "response_item",
@@ -433,3 +433,15 @@ def test_codex_zst_ingestion_supersedes_incomplete_sibling_and_samples_inventory
     fourth = make_ingestor(zst_settings).run(providers={"codex"})
     assert fourth.processed_files == 0
     assert fourth.skipped_files == 2
+
+
+def test_archive_fingerprint_preserves_compact_unicode_encoding():
+    from types import SimpleNamespace
+
+    from chatreview.canonical import parsed_event_fingerprint
+    from chatreview.providers.base import stable_hash
+
+    fragment = SimpleNamespace(kind="text", label="résumé", is_error=False, text="test")
+    event = SimpleNamespace(event_type="message", subtype=None, role="user", fragments=[fragment])
+    expected = '["codex","message",null,"user",[["text","résumé",false,"' + stable_hash("test") + '"]]]'
+    assert parsed_event_fingerprint("codex", event) == stable_hash(expected)

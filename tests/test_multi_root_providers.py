@@ -4,14 +4,14 @@ import os
 import subprocess
 from pathlib import Path
 
-import orjson
+import msgspec
 
 from chatreview.providers import ClaudeAdapter, CodexAdapter, GeminiAdapter, GitAdapter
 
 
 def _write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(orjson.dumps(value) + b"\n")
+    path.write_bytes(msgspec.json.encode(value) + b"\n")
 
 
 def test_codex_discovers_multiple_roots_without_symlink_duplicates(tmp_path: Path) -> None:
@@ -189,7 +189,7 @@ def test_git_prepare_catalogs_and_rereads_multiple_roots(tmp_path: Path) -> None
         str(second_root.resolve()),
     }
 
-    catalog = orjson.loads((archive / "catalog.json").read_bytes())
+    catalog = msgspec.json.decode((archive / "catalog.json").read_bytes())
     assert catalog["root"] == str(first_root.resolve())
     assert catalog["roots"] == [str(first_root.resolve()), str(second_root.resolve())]
 

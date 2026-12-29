@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Open Chat Reviewer tunnel readiness and polling
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I %h/.local/libexec/open-chat-reviewer/tunnel_watch.py
+TimeoutStartSec=60s
+NoNewPrivileges=true
+UMask=0077

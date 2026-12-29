@@ -258,9 +258,9 @@ def _extract_command(tool_name: str, arguments: Any, artifacts: list[Artifact]) 
     parsed = arguments
     if isinstance(arguments, str):
         try:
-            import orjson
+            import msgspec
 
-            parsed = orjson.loads(arguments)
+            parsed = msgspec.json.decode(arguments)
         except (ValueError, TypeError):
             parsed = None
     if not isinstance(parsed, dict):

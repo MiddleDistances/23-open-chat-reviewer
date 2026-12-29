@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-import orjson
+import msgspec
 
 from chatreview.db import database
 from chatreview.ingest import sync_sources
@@ -46,7 +46,7 @@ def _write_codex_session(path: Path, session_id: str, message: str) -> None:
             },
         },
     ]
-    path.write_bytes(b"\n".join(orjson.dumps(record) for record in records) + b"\n")
+    path.write_bytes(b"\n".join(msgspec.json.encode(record) for record in records) + b"\n")
 
 
 def test_sync_sources_ingests_two_codex_roots_and_is_idempotent(corpus) -> None:

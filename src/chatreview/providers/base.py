@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal
 
-import orjson
+import msgspec
 
 from chatreview.types import Artifact, ParsedRecord, SourceSpec, TextFragment
 
@@ -42,7 +42,7 @@ def stable_hash(value: str | bytes) -> str:
 
 def json_text(value: Any) -> str:
     try:
-        return orjson.dumps(value, option=orjson.OPT_SORT_KEYS).decode("utf-8")
+        return msgspec.json.encode(value, order="sorted").decode("utf-8")
     except (TypeError, ValueError):
         return json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
 

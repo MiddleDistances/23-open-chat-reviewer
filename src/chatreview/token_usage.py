@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any
 
-import orjson
+import msgspec
 
 from chatreview.db import Session, database
 from chatreview.providers.claude import TOKEN_USAGE_VERSION, extract_token_usage
@@ -24,7 +24,7 @@ def persist_usage(connection: Session, items: list[tuple[str, TokenUsage | None]
         JOIN events e ON e.event_key=x.event_key
         ON CONFLICT(event_id) DO UPDATE SET extraction_version=excluded.extraction_version,
             status=excluded.status, usage_json=excluded.usage_json""",
-        (TOKEN_USAGE_VERSION, orjson.dumps(payload).decode()),
+        (TOKEN_USAGE_VERSION, msgspec.json.encode(payload).decode()),
     )
 
 
@@ -56,7 +56,7 @@ def backfill_usage(database_url: str, *, batch_size: int = 1000, force: bool = F
                 status = "unavailable" if row["payload"] is None else "missing"
                 if row["payload"] is not None:
                     try:
-                        data = orjson.loads(bytes(row["payload"]))
+                        data = msgspec.json.decode(bytes(row["payload"]))
                         usage = extract_token_usage(data) if isinstance(data, dict) else None
                     except (ValueError, TypeError):
                         pass
@@ -67,7 +67,7 @@ def backfill_usage(database_url: str, *, batch_size: int = 1000, force: bool = F
                         row["id"],
                         TOKEN_USAGE_VERSION,
                         status,
-                        orjson.dumps(asdict(usage)).decode() if usage else None,
+                        msgspec.json.encode(asdict(usage)).decode() if usage else None,
                     )
                 )
                 counts[status] += 1

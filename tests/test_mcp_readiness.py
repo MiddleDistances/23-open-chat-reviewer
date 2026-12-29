@@ -35,3 +35,27 @@ def test_readiness_requires_http_success_and_ready_body():
         response.read.return_value = b"ready\n"
         assert readiness.probe("tunnel")
         assert conn.close.call_count == 3
+
+
+def test_poll_age():
+    from chatreview.tunnel_watch import poll_age
+
+    assert poll_age('# HELP x\ncommands_poll_last_successful_timestamp_seconds{x="a"} 1.2e3', 1500) == 300
+
+
+def test_watch_respects_manual_stop_and_transient_failure():
+    from chatreview import tunnel_watch as watch
+
+    with (
+        patch.object(watch, "eligible", side_effect=[False, True, True, True, True]),
+        patch.object(watch, "stalled", side_effect=[True, False, True, True]),
+        patch.object(watch.time, "sleep"),
+        patch.object(watch.subprocess, "run") as restart,
+    ):
+        watch.check()
+        watch.check()
+        restart.assert_not_called()
+        watch.check()
+        restart.assert_called_once_with(
+            ["systemctl", "--user", "try-restart", "--no-block", watch.UNIT], check=True
+        )

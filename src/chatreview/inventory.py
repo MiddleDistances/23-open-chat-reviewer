@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import orjson
+import msgspec
 import zstandard
 
 from chatreview.config import Settings
@@ -144,7 +144,7 @@ def _sample_source(
 ) -> None:
     if adapter.record_format(source) == "json-document":
         try:
-            data = orjson.loads(source.path.read_bytes())
+            data = msgspec.json.decode(source.path.read_bytes())
             parsed_records = adapter.parse_many(data, source)
             sampled_records = parsed_records if limit is None else parsed_records[:limit]
             for parsed in sampled_records:
@@ -191,7 +191,7 @@ def _sample_jsonl_handle(
         if limit is not None and line_no > limit:
             break
         try:
-            data = orjson.loads(raw_line)
+            data = msgspec.json.decode(raw_line)
             if not isinstance(data, dict):
                 raise ValueError("top-level value is not an object")
             event_type = str(data.get("type") or "history-record")

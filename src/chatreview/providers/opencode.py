@@ -19,7 +19,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, Literal
 
-import orjson
+import msgspec
 
 from chatreview.providers.base import (
     ProviderAdapter,
@@ -72,8 +72,8 @@ class OpenCodeAdapter(ProviderAdapter):
             cached_by_key: dict[tuple[str, str], dict[str, Any]] = {}
             if catalog_path.is_file():
                 try:
-                    existing = orjson.loads(catalog_path.read_bytes())
-                except orjson.JSONDecodeError:
+                    existing = msgspec.json.decode(catalog_path.read_bytes())
+                except msgspec.DecodeError:
                     existing = []
                 if isinstance(existing, list):
                     for item in existing:
@@ -130,7 +130,7 @@ class OpenCodeAdapter(ProviderAdapter):
                                 )
                             ],
                         }
-                        _write_if_changed(path, orjson.dumps(payload, option=orjson.OPT_SORT_KEYS))
+                        _write_if_changed(path, msgspec.json.encode(payload, order="sorted"))
                         sources.append(
                             {
                                 "path": str(path),
@@ -144,7 +144,7 @@ class OpenCodeAdapter(ProviderAdapter):
                                 },
                             }
                         )
-            _write_if_changed(catalog_path, orjson.dumps(sources))
+            _write_if_changed(catalog_path, msgspec.json.encode(sources))
         return self.discover()
 
     def discover(self) -> list[SourceSpec]:
@@ -155,7 +155,7 @@ class OpenCodeAdapter(ProviderAdapter):
         roots = {str(root / "opencode.db") for root in self.roots}
         return [
             SourceSpec(self.name, Path(item["path"]), "session", item["provenance"])
-            for item in orjson.loads(catalog.read_bytes())
+            for item in msgspec.json.decode(catalog.read_bytes())
             if item["provenance"]["database"] in roots and Path(item["path"]).is_file()
         ]
 
@@ -193,13 +193,13 @@ class OpenCodeAdapter(ProviderAdapter):
         for row in data["parts"]:
             parts.setdefault(row["message_id"], []).append(row)
         for message in data["messages"]:
-            info = orjson.loads(message["data"])
+            info = msgspec.json.decode(message["data"])
             role = info.get("role")
             fragments: list[TextFragment] = []
             artifacts: list[Artifact] = []
             part_types = []
             for row in parts.get(message["id"], []):
-                part = orjson.loads(row["data"])
+                part = msgspec.json.decode(row["data"])
                 kind = part.get("type")
                 part_types.append(kind)
                 if kind in {"text", "reasoning"}:

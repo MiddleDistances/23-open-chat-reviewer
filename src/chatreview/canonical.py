@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-import orjson
+import msgspec
 
 from chatreview.db import Session
 from chatreview.providers.base import stable_hash
@@ -33,7 +33,7 @@ def parsed_event_fingerprint(provider: str, parsed: ParsedRecord) -> str:
         for fragment in parsed.fragments
     ]
     payload = [provider, parsed.event_type, parsed.subtype, parsed.role, units]
-    return stable_hash(orjson.dumps(payload, option=orjson.OPT_SORT_KEYS))
+    return stable_hash(msgspec.json.encode(payload, order="sorted"))
 
 
 def assign_canonical_for_event(
@@ -154,7 +154,7 @@ def _backfill_event_fingerprints(
                 units_by_event[event_id],
             ]
             updates.append(
-                (stable_hash(orjson.dumps(payload, option=orjson.OPT_SORT_KEYS)), event_id)
+                (stable_hash(msgspec.json.encode(payload, order="sorted")), event_id)
             )
         connection.executemany(
             "UPDATE events SET event_fingerprint=? WHERE id=?",

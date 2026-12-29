@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-import orjson
+import msgspec
 from fastapi.testclient import TestClient
 
 from chatreview.api import create_app
@@ -14,7 +14,7 @@ from chatreview.search import lexical_search, read_raw_event
 
 
 def _write_document(path: Path, value: object) -> bytes:
-    payload = orjson.dumps(value, option=orjson.OPT_INDENT_2) + b"\n"
+    payload = msgspec.json.format(msgspec.json.encode(value), indent=2) + b"\n"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(payload)
     return payload
@@ -122,7 +122,7 @@ def test_gemini_discovers_and_projects_real_document_shapes(tmp_path: Path) -> N
 
     session_source = next(source for source in sources if source.source_kind == "session")
     history_source = next(source for source in sources if source.source_kind == "history")
-    records = adapter.parse_many(orjson.loads(session.read_bytes()), session_source)
+    records = adapter.parse_many(msgspec.json.decode(session.read_bytes()), session_source)
     assert len(records) == 5
     assert {record.provider_event_id for record in records} >= {
         "gemini-user-message-id",
@@ -142,7 +142,7 @@ def test_gemini_discovers_and_projects_real_document_shapes(tmp_path: Path) -> N
     }
     assert all("a" * 100 not in fragment.text for fragment in fragments)
 
-    history_records = adapter.parse_many(orjson.loads(history.read_bytes()), history_source)
+    history_records = adapter.parse_many(msgspec.json.decode(history.read_bytes()), history_source)
     assert history_records[0].provider_event_id == "history:gemini-session-real-id:42"
     assert history_records[0].timestamp == "2026-08-20T01:02:04.000Z"
 
@@ -179,7 +179,7 @@ def test_gemini_sync_preserves_documents_and_is_idempotent(corpus, tmp_path: Pat
         ).fetchone()[0]
         raw = read_raw_event(connection, event_id)
         assert raw is not None and raw["valid"] is True
-        assert orjson.loads(raw["raw"])["sessionId"] == "gemini-session-real-id"
+        assert msgspec.json.decode(raw["raw"])["sessionId"] == "gemini-session-real-id"
         assert raw["source_provenance"]["project_root"] == "/work/gemini-project"
         assert lexical_search(connection, "explicit fixture evidence")
 
@@ -211,7 +211,7 @@ def test_gemini_replacement_and_truncation_open_revisions(corpus, tmp_path: Path
     ingestor = Ingestor(settings, [GeminiAdapter(root)])
     ingestor.run()
 
-    document = orjson.loads(session.read_bytes())
+    document = msgspec.json.decode(session.read_bytes())
     document["messages"][0]["content"] = "Replacement marker with comparable payload length"
     _write_document(session, document)
     replacement = ingestor.run()
@@ -399,7 +399,7 @@ def test_gemini_discovers_and_ingests_antigravity_transcripts(corpus, tmp_path: 
             "content": "resuming from compaction",
         },
     ]
-    transcript.write_bytes(b"".join(orjson.dumps(item) + b"\n" for item in lines))
+    transcript.write_bytes(b"".join(msgspec.json.encode(item) + b"\n" for item in lines))
 
     adapter = GeminiAdapter(root)
     discovered = {item.path: item for item in adapter.discover()}

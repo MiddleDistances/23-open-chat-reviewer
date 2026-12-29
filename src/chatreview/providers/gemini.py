@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal
 
-import orjson
+import msgspec
 
 from chatreview.providers.base import (
     ProviderAdapter,
@@ -483,8 +483,8 @@ class GeminiAdapter(ProviderAdapter):
             return {}
         try:
             payload = projects_file.read_bytes()
-            data = orjson.loads(payload)
-        except (OSError, orjson.JSONDecodeError):
+            data = msgspec.json.decode(payload)
+        except (OSError, msgspec.DecodeError):
             return {}
         projects = data.get("projects") if isinstance(data, dict) else None
         if not isinstance(projects, dict):
