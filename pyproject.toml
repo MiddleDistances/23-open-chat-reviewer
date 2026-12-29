@@ -18,13 +18,14 @@ classifiers = [
 
 dependencies = [
   "fastapi>=0.116",
-  "orjson>=3.10",
+  "msgspec>=0.23,<1",
   "pgvector>=0.4",
   "psycopg[binary,pool]>=3.2",
   "pydantic>=2.11",
   "python-dotenv>=1.0",
   "typer>=0.16",
   "uvicorn[standard]>=0.35",
+  "zstandard>=0.23",
 ]
 
 [project.urls]
@@ -43,7 +44,8 @@ semantic = [
   "umap-learn>=0.5.9",
 ]
 mcp = [
-  "mcp>=1.12,<2",
+  "anyio>=4.5,<5",
+  "mcp>=1.30,<2",
 ]
 dev = [
   "httpx>=0.28",

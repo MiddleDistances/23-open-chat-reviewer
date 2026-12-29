@@ -29,7 +29,7 @@ def test_unchanged_sync_does_not_rewrite_sessions_or_scan_events(corpus, monkeyp
 
 
 def test_append_refreshes_only_affected_sessions(corpus, monkeypatch):
-    import orjson
+    import msgspec
 
     settings, codex_path, _ = corpus
 
@@ -47,7 +47,7 @@ def test_append_refreshes_only_affected_sessions(corpus, monkeypatch):
         changed = int(connection.execute("SELECT id FROM sessions WHERE provider='codex'").fetchone()["id"])
     with codex_path.open("ab") as handle:
         handle.write(
-            orjson.dumps(
+            msgspec.json.encode(
                 {
                     "timestamp": "2026-07-18T02:00:10Z",
                     "type": "response_item",

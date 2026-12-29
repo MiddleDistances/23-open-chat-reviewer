@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-import orjson
+import msgspec
 from fastapi.testclient import TestClient
 
 from chatreview.api import create_app
@@ -14,7 +14,7 @@ from chatreview.search import lexical_search, read_raw_event
 
 
 def _write_document(path: Path, value: object) -> bytes:
-    payload = orjson.dumps(value, option=orjson.OPT_INDENT_2) + b"\n"
+    payload = msgspec.json.format(msgspec.json.encode(value), indent=2) + b"\n"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(payload)
     return payload
@@ -122,7 +122,7 @@ def test_gemini_discovers_and_projects_real_document_shapes(tmp_path: Path) -> N
 
     session_source = next(source for source in sources if source.source_kind == "session")
     history_source = next(source for source in sources if source.source_kind == "history")
-    records = adapter.parse_many(orjson.loads(session.read_bytes()), session_source)
+    records = adapter.parse_many(msgspec.json.decode(session.read_bytes()), session_source)
     assert len(records) == 5
     assert {record.provider_event_id for record in records} >= {
         "gemini-user-message-id",
@@ -142,7 +142,7 @@ def test_gemini_discovers_and_projects_real_document_shapes(tmp_path: Path) -> N
     }
     assert all("a" * 100 not in fragment.text for fragment in fragments)
 
-    history_records = adapter.parse_many(orjson.loads(history.read_bytes()), history_source)
+    history_records = adapter.parse_many(msgspec.json.decode(history.read_bytes()), history_source)
     assert history_records[0].provider_event_id == "history:gemini-session-real-id:42"
     assert history_records[0].timestamp == "2026-08-20T01:02:04.000Z"
 
@@ -179,7 +179,7 @@ def test_gemini_sync_preserves_documents_and_is_idempotent(corpus, tmp_path: Pat
         ).fetchone()[0]
         raw = read_raw_event(connection, event_id)
         assert raw is not None and raw["valid"] is True
-        assert orjson.loads(raw["raw"])["sessionId"] == "gemini-session-real-id"
+        assert msgspec.json.decode(raw["raw"])["sessionId"] == "gemini-session-real-id"
         assert raw["source_provenance"]["project_root"] == "/work/gemini-project"
         assert lexical_search(connection, "explicit fixture evidence")
 
@@ -211,7 +211,7 @@ def test_gemini_replacement_and_truncation_open_revisions(corpus, tmp_path: Path
     ingestor = Ingestor(settings, [GeminiAdapter(root)])
     ingestor.run()
 
-    document = orjson.loads(session.read_bytes())
+    document = msgspec.json.decode(session.read_bytes())
     document["messages"][0]["content"] = "Replacement marker with comparable payload length"
     _write_document(session, document)
     replacement = ingestor.run()
@@ -334,3 +334,103 @@ def test_incomplete_gemini_document_remains_pending_until_valid(corpus, tmp_path
         assert [row["status"] for row in statuses] == ["replaced", "complete"]
         assert connection.execute("SELECT COUNT(*) FROM raw_records").fetchone()[0] == 1
         assert connection.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+
+
+def test_gemini_discovers_and_ingests_antigravity_transcripts(corpus, tmp_path: Path) -> None:
+    settings, _, _ = corpus
+    root = tmp_path / "gemini"
+    _gemini_fixture(root)
+
+    conv_id = "11112222-3333-4444-5555-666677778888"
+    transcript = (
+        root / "antigravity" / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    )
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-26T14:00:00Z",
+            "content": "Check coverage gaps",
+        },
+        {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-26T14:00:01Z",
+            "model": "gemini-4-neon-high",
+            "input_tokens": 1000,
+            "cache_read_tokens": 200,
+            "output_tokens": 150,
+            "thinking": "Inspecting repository files first.",
+            "tool_calls": [
+                {
+                    "name": "read_file",
+                    "args": {"Path": '"/home/alice/Documents/my-repo/src/app.py"'},
+                }
+            ],
+        },
+        {
+            "step_index": 2,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "exit_code": 2,
+            "created_at": "2026-12-26T14:00:02Z",
+            "content": "command failed",
+        },
+        {
+            "step_index": 3,
+            "source": "SYSTEM",
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "created_at": "2026-12-26T14:00:03Z",
+            "content": "task completed",
+        },
+        {
+            "step_index": 4,
+            "source": "SYSTEM",
+            "type": "CHECKPOINT",
+            "status": "DONE",
+            "created_at": "2026-12-26T14:00:04Z",
+            "content": "resuming from compaction",
+        },
+    ]
+    transcript.write_bytes(b"".join(msgspec.json.encode(item) + b"\n" for item in lines))
+
+    adapter = GeminiAdapter(root)
+    discovered = {item.path: item for item in adapter.discover()}
+    assert transcript.resolve(strict=False) in discovered
+    ag_source = discovered[transcript.resolve(strict=False)]
+    assert adapter.record_format(ag_source) == "jsonl"
+    assert ag_source.provenance["format"] == "antigravity-transcript"
+    assert ag_source.provenance["conversation_id"] == conv_id
+
+    parsed_plan = adapter.parse(lines[1], ag_source)
+    assert parsed_plan.role == "assistant"
+    assert parsed_plan.cwd == "/home/alice/Documents/my-repo"
+    assert parsed_plan.project == "/home/alice/Documents/my-repo"
+    assert parsed_plan.token_usage is not None
+    assert parsed_plan.token_usage.input_tokens == 1000
+    assert parsed_plan.token_usage.output_tokens == 150
+    assert parsed_plan.token_usage.cache_read_tokens == 200
+    assert {f.kind for f in parsed_plan.fragments} == {"reasoning", "tool-input"}
+
+    parsed_err = adapter.parse(lines[2], ag_source)
+    assert parsed_err.event_type == "tool_result"
+    assert parsed_err.fragments[0].is_error is True
+
+    updated = replace(settings, gemini_root=root, gemini_roots=(root,))
+    summary = Ingestor(updated, [adapter]).run(providers={"gemini"})
+    assert summary.parse_errors == 0
+    with database(updated.database_url, read_only=True) as connection:
+        sess = connection.execute(
+            "SELECT external_id, cwd, event_count FROM sessions WHERE provider='gemini' AND external_id=?",
+            (conv_id,),
+        ).fetchone()
+        assert sess is not None
+        assert sess["cwd"] == "/home/alice/Documents/my-repo"
+        assert sess["event_count"] == 5

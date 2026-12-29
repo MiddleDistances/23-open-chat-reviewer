@@ -4,7 +4,7 @@ import os
 import re
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from chatreview.providers.base import (
     ProviderAdapter,
@@ -31,24 +31,37 @@ class CodexAdapter(ProviderAdapter):
         found: list[SourceSpec] = []
         seen: set[tuple[Path, str]] = set()
         for root in self.roots:
-            sessions = root / "sessions"
-            if sessions.exists():
-                for directory, names, files in os.walk(sessions, followlinks=False):
+            for folder_name in ("sessions", "archived_sessions"):
+                folder = root / folder_name
+                if not folder.exists():
+                    continue
+                for directory, names, files in os.walk(folder, followlinks=False):
                     names.sort()
+                    file_set = set(files)
                     for filename in sorted(files):
-                        if filename.endswith(".jsonl"):
-                            path = (Path(directory) / filename).resolve(strict=False)
-                            kind = source_kind(path, provider=self.name)
-                            key = (path, kind)
-                            if key not in seen:
-                                seen.add(key)
-                                found.append(SourceSpec(self.name, path, kind))
+                        if filename.endswith(".jsonl.zst"):
+                            if filename[:-4] in file_set:
+                                continue
+                        elif not filename.endswith(".jsonl"):
+                            continue
+                        candidate = Path(directory) / filename
+                        if candidate.is_symlink() or not candidate.is_file():
+                            continue
+                        path = candidate.resolve(strict=False)
+                        kind = source_kind(path, provider=self.name)
+                        key = (path, kind)
+                        if key not in seen:
+                            seen.add(key)
+                            found.append(SourceSpec(self.name, path, kind))
             history = (root / "history.jsonl").resolve(strict=False)
             key = (history, "history")
             if history.is_file() and key not in seen:
                 seen.add(key)
                 found.append(SourceSpec(self.name, history, "history"))
         return sorted(found, key=lambda item: str(item.path))
+
+    def record_format(self, source: SourceSpec) -> Literal["jsonl", "jsonl-zst"]:
+        return "jsonl-zst" if source.path.name.endswith(".zst") else "jsonl"
 
     def parse(self, data: dict[str, Any], source: SourceSpec) -> ParsedRecord:
         if source.source_kind == "history":
@@ -245,9 +258,9 @@ def _extract_command(tool_name: str, arguments: Any, artifacts: list[Artifact]) 
     parsed = arguments
     if isinstance(arguments, str):
         try:
-            import orjson
+            import msgspec
 
-            parsed = orjson.loads(arguments)
+            parsed = msgspec.json.decode(arguments)
         except (ValueError, TypeError):
             parsed = None
     if not isinstance(parsed, dict):

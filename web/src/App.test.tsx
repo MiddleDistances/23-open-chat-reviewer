@@ -61,4 +61,26 @@ describe("application navigation", () => {
     expect(screen.getByRole("link", { name: /Episodes/ })).toBeInTheDocument();
     expect(window.localStorage.getItem("open-chat-reviewer.experience-mode")).toBe("advanced");
   });
+
+  it("opens the quick navigation palette with Ctrl+K and closes on Escape", async () => {
+    render(
+      <MemoryRouter>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText("Focus route")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+
+    const dialog = screen.getByRole("dialog", { name: "Quick navigation" });
+    expect(dialog).toBeInTheDocument();
+
+    const input = screen.getByLabelText("Quick navigation query");
+    fireEvent.change(input, { target: { value: "episodes" } });
+    expect(screen.getByRole("option", { name: /Episodes/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Search archive for “episodes”/ })).toBeInTheDocument();
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Quick navigation" })).not.toBeInTheDocument();
+  });
 });

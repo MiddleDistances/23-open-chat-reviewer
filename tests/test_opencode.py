@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import replace
 from pathlib import Path
 
-import orjson
+import msgspec
 
 from chatreview.db import database
 from chatreview.ingest import Ingestor
@@ -30,7 +30,8 @@ def _source(root: Path) -> sqlite3.Connection:
     for mid, role in [("msg-1", "user"), ("msg-2", "assistant")]:
         connection.execute(
             "INSERT INTO message VALUES (?,?,1,1,?)",
-            (mid, "session-1", orjson.dumps({"role": role, "time": {"created": 1786894801000}}).decode()),
+            (mid, "session-1",
+             msgspec.json.encode({"role": role, "time": {"created": 1786894801000}}).decode()),
         )
     for pid, mid, part in [
         ("part-1", "msg-1", {"type": "text", "text": "Investigate wobbleprobe"}),
@@ -51,7 +52,8 @@ def _source(root: Path) -> sqlite3.Connection:
         ),
     ]:
         connection.execute(
-            "INSERT INTO part VALUES (?,?,?,1,1,?)", (pid, mid, "session-1", orjson.dumps(part).decode())
+            "INSERT INTO part VALUES (?,?,?,1,1,?)",
+            (pid, mid, "session-1", msgspec.json.encode(part).decode())
         )
     connection.commit()
     return connection
@@ -65,7 +67,7 @@ def test_live_wal_export_is_lossless_private_and_repeatable(tmp_path: Path) -> N
         sources = adapter.prepare()
         assert len(sources) == 1
         source = sources[0]
-        payload = orjson.loads(source.path.read_bytes())
+        payload = msgspec.json.decode(source.path.read_bytes())
         assert payload["parts"] == [
             dict(
                 zip(
@@ -95,6 +97,7 @@ def test_live_wal_export_is_lossless_private_and_repeatable(tmp_path: Path) -> N
             "UPDATE part SET data=? WHERE id='part-1'",
             ('{"type":"text","text":"Investigate wobbleprobe again"}',),
         )
+        connection.execute("UPDATE session SET time_updated=1786894803000 WHERE id='session-1'")
         connection.commit()
         adapter.prepare()
         assert source.path.stat().st_mtime_ns != stamp
@@ -118,6 +121,7 @@ def test_ingest_search_and_changed_session_retains_revisions(corpus, tmp_path: P
         connection.execute(
             "UPDATE part SET data=? WHERE id='part-1'", ('{"type":"text","text":"Resolved wobbleprobe"}',)
         )
+        connection.execute("UPDATE session SET time_updated=1786894804000 WHERE id='session-1'")
         connection.commit()
         adapter.prepare()
         assert ingestor.run(providers={"opencode"}).parse_errors == 0
@@ -131,3 +135,54 @@ def test_ingest_search_and_changed_session_retains_revisions(corpus, tmp_path: P
         ).fetchall()
         assert matches
         assert archive.execute("SELECT count(*) AS n FROM source_revisions").fetchone()["n"] == 2
+
+
+def test_opencode_incremental_cache_and_prefix_exclusions(tmp_path: Path, monkeypatch) -> None:
+    from chatreview.providers.opencode import opencode_exclude_prefixes_from_env
+
+    root = tmp_path / "source"
+    with _source(root) as connection:
+        connection.execute(
+            "INSERT INTO session VALUES ('session-tmp','/tmp/scratch',NULL,'Scratch',"
+            "1786894800000,1786894802000)"
+        )
+        connection.execute(
+            "INSERT INTO session VALUES ('session-bench','/work/real',NULL,'Table benchmark 123',"
+            "1786894800000,1786894802000)"
+        )
+        connection.commit()
+
+        monkeypatch.setenv("CHATREVIEW_OPENCODE_EXCLUDE_PREFIXES", '["/tmp/","/var/tmp/"]')
+        monkeypatch.setenv("CHATREVIEW_OPENCODE_EXCLUDE_TITLE_PREFIXES", '["Table benchmark"]')
+        dir_prefixes, title_prefixes = opencode_exclude_prefixes_from_env()
+        assert dir_prefixes == ("/tmp/", "/var/tmp/")
+        assert title_prefixes == ("Table benchmark",)
+
+        exports = tmp_path / "exports"
+        adapter = OpenCodeAdapter(
+            root,
+            exports,
+            exclude_dir_prefixes=dir_prefixes,
+            exclude_title_prefixes=title_prefixes,
+        )
+        first = adapter.prepare()
+        assert [item.provenance["session_id"] for item in first] == ["session-1"]
+        export_file = first[0].path
+        stamp = export_file.stat().st_mtime_ns
+
+        # Modifying part text WITHOUT advancing time_updated hits the incremental cache.
+        connection.execute(
+            "UPDATE part SET data=? WHERE id='part-1'",
+            ('{"type":"text","text":"Hidden behind unchanged time_updated"}',),
+        )
+        connection.commit()
+        adapter.prepare()
+        assert export_file.stat().st_mtime_ns == stamp
+        assert "Hidden behind" not in export_file.read_text()
+
+        # Advancing time_updated triggers re-export.
+        connection.execute("UPDATE session SET time_updated=1786894999000 WHERE id='session-1'")
+        connection.commit()
+        adapter.prepare()
+        assert export_file.stat().st_mtime_ns != stamp
+        assert "Hidden behind" in export_file.read_text()

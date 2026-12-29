@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import io
 import json
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import orjson
+import msgspec
+import zstandard
 
 from chatreview.config import Settings
 from chatreview.db import database
@@ -142,7 +144,7 @@ def _sample_source(
 ) -> None:
     if adapter.record_format(source) == "json-document":
         try:
-            data = orjson.loads(source.path.read_bytes())
+            data = msgspec.json.decode(source.path.read_bytes())
             parsed_records = adapter.parse_many(data, source)
             sampled_records = parsed_records if limit is None else parsed_records[:limit]
             for parsed in sampled_records:
@@ -164,32 +166,52 @@ def _sample_source(
                     }
                 )
         return
+    if adapter.record_format(source) == "jsonl-zst":
+        with (
+            source.path.open("rb") as raw_handle,
+            zstandard.ZstdDecompressor().stream_reader(raw_handle) as zstd_reader,
+            io.BufferedReader(zstd_reader) as handle,
+        ):
+            _sample_jsonl_handle(source, handle, event_types, schema_shapes, errors, limit=limit)
+        return
     with source.path.open("rb") as handle:
-        for line_no, raw_line in enumerate(handle, start=1):
-            if limit is not None and line_no > limit:
-                break
-            try:
-                data = orjson.loads(raw_line)
-                if not isinstance(data, dict):
-                    raise ValueError("top-level value is not an object")
-                event_type = str(data.get("type") or "history-record")
-                payload = data.get("payload")
-                subtype = payload.get("type") if isinstance(payload, dict) else None
-                message = data.get("message")
-                message_role = message.get("role") if isinstance(message, dict) else None
-                label = "/".join(str(value) for value in (event_type, subtype or message_role) if value)
-                event_types[label] += 1
-                shape = f"{source.provider}:{event_type}:" + ",".join(sorted(data.keys()))
-                schema_shapes[shape] += 1
-            except Exception as exc:
-                if len(errors) < 100:
-                    errors.append(
-                        {
-                            "path": str(source.path),
-                            "line": line_no,
-                            "error": f"{type(exc).__name__}: {exc}",
-                        }
-                    )
+        _sample_jsonl_handle(source, handle, event_types, schema_shapes, errors, limit=limit)
+
+
+def _sample_jsonl_handle(
+    source: SourceSpec,
+    handle: Any,
+    event_types: Counter[str],
+    schema_shapes: Counter[str],
+    errors: list[dict[str, Any]],
+    *,
+    limit: int | None,
+) -> None:
+    for line_no, raw_line in enumerate(handle, start=1):
+        if limit is not None and line_no > limit:
+            break
+        try:
+            data = msgspec.json.decode(raw_line)
+            if not isinstance(data, dict):
+                raise ValueError("top-level value is not an object")
+            event_type = str(data.get("type") or "history-record")
+            payload = data.get("payload")
+            subtype = payload.get("type") if isinstance(payload, dict) else None
+            message = data.get("message")
+            message_role = message.get("role") if isinstance(message, dict) else None
+            label = "/".join(str(value) for value in (event_type, subtype or message_role) if value)
+            event_types[label] += 1
+            shape = f"{source.provider}:{event_type}:" + ",".join(sorted(data.keys()))
+            schema_shapes[shape] += 1
+        except Exception as exc:
+            if len(errors) < 100:
+                errors.append(
+                    {
+                        "path": str(source.path),
+                        "line": line_no,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
 
 
 def _database_stats(database_url: str) -> dict[str, Any] | None:

@@ -156,24 +156,29 @@ def test_new_tools_are_registered_alongside_legacy_tools(monkeypatch):
     from chatreview import archive_mcp
 
     names = []
+    transports = []
 
     class Server:
         def __init__(self, *args, **kwargs):
-            pass
+            assert kwargs["host"] == "127.0.0.1"
+            assert kwargs["port"] == 8766
 
-        def tool(self, *, name):
+        def tool(self, *, name, annotations):
             names.append(name)
+            assert annotations.readOnlyHint is True
             return lambda function: function
 
-        def run(self):
-            pass
+        def run(self, *, transport):
+            transports.append(transport)
 
     monkeypatch.setattr(fastmcp, "FastMCP", Server)
     monkeypatch.setenv("CHATREVIEW_DATABASE_URL", "postgresql:///synthetic")
-    archive_mcp.main()
-    assert set(names) == {"archive_status", "search_archive", "find_conversations",
-                          "get_conversation_trace", "get_recent_work",
-                          "find_prior_work", "read_prior_work"}
+    archive_mcp.main([])
+    archive_mcp.main(["--transport", "streamable-http", "--port", "8766"])
+    assert transports == ["stdio", "streamable-http"]
+    assert set(names) == {"archive_status", "list_projects", "search_archive",
+                          "find_conversations", "get_conversation_trace",
+                          "get_recent_work", "find_prior_work", "read_prior_work"}
 
 
 def test_multi_unit_event_has_explicit_unit_paging_and_selected_anchor(corpus):
@@ -229,7 +234,8 @@ def test_stdio_client_can_discover_and_read_compact_evidence(corpus):
         async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
             await client.initialize()
             names = {tool.name for tool in (await client.list_tools()).tools}
-            assert len(names) == 7
+            assert len(names) == 8
+            assert "list_projects" in names
             discovery = await client.call_tool("find_prior_work", {"query": "frobnicator", "limit": 1})
             assert not discovery.isError
             envelope = json.loads(discovery.content[0].text)
@@ -243,3 +249,118 @@ def test_stdio_client_can_discover_and_read_compact_evidence(corpus):
             assert mismatch.isError
 
     asyncio.run(verify())
+
+
+def test_list_projects_session_date_filters_and_recent_work_project_filter(corpus):
+    settings, _, _ = corpus
+    Ingestor(settings, [CodexAdapter(settings.codex_root),
+                        ClaudeAdapter(settings.claude_root)]).run()
+    reader = ArchiveReader(settings.database_url)
+    projects = reader.list_projects()
+    assert projects
+    first_project = projects[0]["project"]
+    assert projects[0]["session_count"] >= 1
+    assert projects[0]["providers"]
+    filtered = reader.list_projects(query=first_project[:4])
+    assert any(item["project"] == first_project for item in filtered)
+    assert reader.list_projects(query="nonexistent-project-xyz") == []
+
+    all_sessions = reader.sessions()
+    assert all_sessions
+    assert reader.sessions(date_from="2099-01-01T00:00:00Z") == []
+    assert reader.sessions(date_to="2000-01-01T00:00:00Z") == []
+    assert reader.sessions(date_from="2020-01-01T00:00:00Z", date_to="2099-01-01T00:00:00Z")
+
+    recent = reader.recent_work(project=first_project)
+    assert isinstance(recent["surfaces"], list)
+    assert reader.recent_work(project="nonexistent-project-xyz")["surfaces"] == []
+
+
+def test_recall_surfaces_human_annotations_within_budget(corpus):
+    from chatreview.review import save_review
+
+    settings, _, _ = corpus
+    Ingestor(settings, [CodexAdapter(settings.codex_root)]).run()
+    reader = ArchiveReader(settings.database_url)
+    hit = reader.search("frobnicator", limit=1)[0]
+    with database(settings.database_url) as connection:
+        connection.execute(
+            "INSERT INTO labels(name, color) VALUES (?, ?) ON CONFLICT (name) DO NOTHING",
+            ("working-fix", "#22c55e"),
+        )
+        save_review(
+            connection,
+            target_type="event",
+            target_key=hit["event_key"],
+            label="working-fix",
+            note="Verified root cause for frobnicator",
+            review_state="reviewed",
+        )
+        save_review(
+            connection,
+            target_type="session",
+            target_key=hit["session_key"],
+            label=None,
+            note="Key debugging session",
+            review_state="reviewed",
+        )
+        connection.commit()
+
+    discovery = reader.find_prior_work("frobnicator", limit=1)
+    assert serialized_size(discovery) <= 12000
+    conversation = discovery["conversations"][0]
+    assert conversation["annotations"][0]["note"] == "Key debugging session"
+    card = conversation["anchors"][0]
+    assert card["annotations"][0]["label"] == "working-fix"
+    assert "Verified root cause" in card["annotations"][0]["note"]
+
+    context = reader.read_prior_work(hit["session_id"], hit["event_id"], before=0, after=0)
+    assert serialized_size(context) <= 16000
+    assert context["session_annotations"][0]["note"] == "Key debugging session"
+    assert context["events"][0]["annotations"][0]["label"] == "working-fix"
+
+
+def test_hybrid_recall_falls_back_and_fuses_semantic_candidates(corpus):
+    from chatreview.recall import find_prior_work
+
+    settings, _, _ = corpus
+    Ingestor(settings, [CodexAdapter(settings.codex_root)]).run()
+    reader = ArchiveReader(settings.database_url)
+    # Without a semantic run, hybrid falls back cleanly to lexical.
+    fallback = reader.find_prior_work("frobnicator", mode="hybrid", limit=1)
+    assert fallback["source_mode"] == "lexical"
+    assert fallback["returned_anchors"] >= 1
+
+    # With semantic candidates supplied, hybrid fuses them with lexical results.
+    hit = reader.search("frobnicator", limit=1)[0]
+
+    def fake_semantic(_connection, _query, *, filters=None, limit=10):
+        return [
+            {
+                "target_type": "window",
+                "target_key": "win-1",
+                "window_key": "win-1",
+                "first_event_id": hit["event_id"],
+                "session_id": hit["session_id"],
+                "session_key": hit["session_key"],
+                "provider": hit["provider"],
+                "project": hit["project"],
+                "timestamp": hit["timestamp"],
+                "source_path": hit["source_path"],
+                "raw_record_id": hit["raw_record_id"],
+                "provenance_hash": hit["provenance_hash"],
+                "snippet": "Conceptual match about frobnicator failure",
+                "semantic_score": 0.91,
+            }
+        ]
+
+    with database(settings.database_url, read_only=True) as connection:
+        fused = find_prior_work(
+            connection, "frobnicator", mode="hybrid", limit=2, semantic_search=fake_semantic
+        )
+    assert fused["source_mode"] == "hybrid"
+    assert serialized_size(fused) <= 12000
+    anchors = fused["conversations"][0]["anchors"]
+    assert any(anchor.get("semantic_score") == 0.91 for anchor in anchors)
+    with pytest.raises(ValueError, match="mode must be"):
+        reader.find_prior_work("frobnicator", mode="invalid")  # type: ignore[arg-type]

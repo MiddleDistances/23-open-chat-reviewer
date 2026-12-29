@@ -277,6 +277,11 @@ function TimesheetView({
 }) {
   const [building, setBuilding] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [combinedSummary, setCombinedSummary] = useState<{
+    exact_seconds: number;
+    overlap_seconds: number;
+    financial_year: string;
+  } | null>(null);
   const snapshot = data?.snapshot;
   const [financialYear, setFinancialYear] = useState(() =>
     financialYearForDate(snapshot?.cutoff ?? new Date().toISOString()),
@@ -307,8 +312,12 @@ function TimesheetView({
       {snapshot ? (
         <>
           <section className="archive-summary-grid">
-            <Summary value={formatHours(snapshot.total_seconds)} label="calculated hours" icon={<CalendarClock />} />
-            <Summary value={snapshot.interval_count} label="non-overlapping intervals" icon={<CheckCircle2 />} />
+            <Summary
+              value={formatHours(combinedSummary ? combinedSummary.exact_seconds : snapshot.total_seconds)}
+              label={combinedSummary ? `combined human hours (FY ${combinedSummary.financial_year})` : "all-time repo clock hours (un-unioned)"}
+              icon={<CalendarClock />}
+            />
+            <Summary value={snapshot.interval_count} label="per-repo intervals" icon={<CheckCircle2 />} />
             <Summary value={snapshot.ambiguity_count} label="ambiguous intervals" icon={<TriangleAlert />} />
           </section>
           <div className="archive-manifest">
@@ -325,6 +334,7 @@ function TimesheetView({
           <TimesheetCalendar
             financialYear={financialYear}
             setFinancialYear={setFinancialYear}
+            onCombinedChange={setCombinedSummary}
           />
           <p className="archive-caveat">Chat and Git activity time is an evidence aid, not proof of continuous human labour.</p>
         </>

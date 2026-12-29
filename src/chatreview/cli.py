@@ -38,6 +38,7 @@ from chatreview.ingest import sync_sources
 from chatreview.inventory import build_inventory, write_inventory
 from chatreview.network import tailscale_identity
 from chatreview.providers import ClaudeAdapter, CodexAdapter, GeminiAdapter, GitAdapter, OpenCodeAdapter
+from chatreview.providers.claude import claude_root_has_input
 from chatreview.reporting import build_baseline_report, write_baseline_report
 from chatreview.resume import (
     ProviderResumeModel,
@@ -193,13 +194,17 @@ def _provider_selection(provider: list[str] | None, *, include_git: bool) -> set
 
 def _source_root_has_input(provider: str, root: Path) -> bool:
     if provider == "codex":
-        return (root / "sessions").is_dir() or (root / "history.jsonl").is_file()
+        return (
+            (root / "sessions").is_dir()
+            or (root / "archived_sessions").is_dir()
+            or (root / "history.jsonl").is_file()
+        )
     if provider == "claude":
-        return (root / "projects").is_dir() or (root / "history.jsonl").is_file()
+        return claude_root_has_input(root)
     if provider == "opencode":
         return (root / "opencode.db").is_file()
     if provider == "gemini":
-        return (root / "tmp").is_dir()
+        return (root / "tmp").is_dir() or (root / "antigravity" / "brain").is_dir()
     return root.is_dir()
 
 
@@ -545,8 +550,12 @@ def _doctor(
         ("Python >= 3.12", sys.version_info >= (3, 12), sys.version.split()[0], True),
     ]
     root_checks = {
-        "codex": lambda root: (root / "sessions").is_dir() or (root / "history.jsonl").is_file(),
-        "claude": lambda root: (root / "projects").is_dir() or (root / "history.jsonl").is_file(),
+        "codex": lambda root: (
+            (root / "sessions").is_dir()
+            or (root / "archived_sessions").is_dir()
+            or (root / "history.jsonl").is_file()
+        ),
+        "claude": claude_root_has_input,
         "gemini": lambda root: bool(GeminiAdapter(root).discover()),
         "opencode": lambda root: (root / "opencode.db").is_file(),
         "git": lambda root: root.is_dir(),

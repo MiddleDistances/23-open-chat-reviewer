@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import orjson
+import msgspec
 import pytest
 from pgvector import Vector
 
@@ -99,7 +99,7 @@ def test_corpus_revision_detects_later_ingestion(postgres_database_url: str) -> 
             (revision["id"], source["id"]),
         )
         before = corpus_revision(connection)
-        current_run = {"config_json": orjson.dumps({"corpus_revision": before}).decode()}
+        current_run = {"config_json": msgspec.json.encode({"corpus_revision": before}).decode()}
         assert semantic_run_freshness(connection, current_run) == "current"
 
         connection.execute(

@@ -679,10 +679,30 @@ def build_evidence_packet(connection: Session, group: WorkGroup) -> EvidencePack
     )
 
 
-def list_resume_surfaces(connection: Session, *, limit: int = 200) -> dict[str, Any]:
+def list_resume_surfaces(
+    connection: Session, *, limit: int = 200, project: str | None = None
+) -> dict[str, Any]:
     limit = min(max(int(limit), 1), 500)
-    rows = connection.execute(
+    where_clause = ""
+    params: list[Any] = []
+    if project:
+        where_clause = """
+        WHERE (
+            project.project_key=? OR project.name=?
+            OR EXISTS (
+                SELECT 1
+                FROM resume_surface_sessions rss
+                JOIN sessions rs ON rs.id=rss.session_id
+                LEFT JOIN projects rp ON rp.id=rs.project_id
+                WHERE rss.surface_id=surface.id
+                  AND (rp.project_key=? OR rp.name=? OR rs.project=?)
+            )
+        )
         """
+        params.extend([project, project, project, project, project])
+    params.append(limit)
+    rows = connection.execute(
+        f"""
         SELECT surface.id, surface.root_session_id, surface.concept,
                surface.long_term_goal, surface.summary, surface.current_state,
                surface.next_decision, surface.next_moves_json,
@@ -691,10 +711,11 @@ def list_resume_surfaces(connection: Session, *, limit: int = 200) -> dict[str, 
                project.name AS project_name, project.repository_url
         FROM resume_surfaces surface
         LEFT JOIN projects project ON project.id=surface.project_id
+        {where_clause}
         ORDER BY surface.last_activity_at DESC, surface.id DESC
         LIMIT ?
         """,
-        (limit,),
+        params,
     ).fetchall()
     surface_ids = [int(row["id"]) for row in rows]
     linked: defaultdict[int, list[dict[str, Any]]] = defaultdict(list)

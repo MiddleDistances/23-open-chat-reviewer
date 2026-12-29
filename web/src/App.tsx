@@ -18,8 +18,9 @@ import {
   Eye,
   EyeOff,
 } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
+import CommandPalette, { type PaletteRoute } from "./components/CommandPalette";
 import { Loading } from "./components/Common";
 import { useExperienceMode } from "./preferences";
 
@@ -72,6 +73,7 @@ const navigation = [
 
 export default function App() {
   const [navigationOpen, setNavigationOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [experienceMode, setExperienceMode] = useExperienceMode();
   const visibleNavigation = navigation
     .map((group) => ({
@@ -79,6 +81,29 @@ export default function App() {
       items: group.items.filter((item) => experienceMode === "advanced" || item.basic),
     }))
     .filter((group) => group.items.length > 0);
+  const paletteRoutes = useMemo<PaletteRoute[]>(
+    () =>
+      navigation.flatMap((group) =>
+        group.items.map((item) => ({
+          to: item.to,
+          label: item.label,
+          group: group.label,
+          icon: item.icon,
+        })),
+      ),
+    [],
+  );
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   return (
     <div className="app-shell">
@@ -104,6 +129,20 @@ export default function App() {
             {navigationOpen ? <X size={20} /> : <Menu size={20} />}
           </button>
         </div>
+        <button
+          type="button"
+          className="nav-quick-jump"
+          id="app-command-palette-trigger"
+          data-action-id="app.palette.open"
+          onClick={() => {
+            setNavigationOpen(false);
+            setPaletteOpen(true);
+          }}
+        >
+          <Search size={15} />
+          <span>Quick jump</span>
+          <kbd>⌘K</kbd>
+        </button>
         <nav id="primary-navigation" aria-label="Primary navigation">
           {visibleNavigation.map((group) => (
             <div className="nav-group" key={group.label}>
@@ -160,6 +199,11 @@ export default function App() {
           </Routes>
         </Suspense>
       </main>
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        routes={paletteRoutes}
+      />
     </div>
   );
 }

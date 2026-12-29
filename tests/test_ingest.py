@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import date
 
-import orjson
+import msgspec
 
 from chatreview.db import database
 from chatreview.ingest import Ingestor, RawLine
@@ -103,7 +103,7 @@ def test_redacted_raw_reasoning_is_transformed_before_archive_persistence(corpus
     settings, codex_session, _ = corpus
     settings = replace(settings, raw_reasoning_retention="redact")
     ingestor = make_ingestor(settings)
-    raw = orjson.dumps(
+    raw = msgspec.json.encode(
         {
             "type": "response_item",
             "payload": {
@@ -120,7 +120,7 @@ def test_redacted_raw_reasoning_is_transformed_before_archive_persistence(corpus
         [RawLine(1, 0, raw, stable_hash(raw))],
     )
 
-    stored = orjson.loads(retained[0].payload)
+    stored = msgspec.json.decode(retained[0].payload)
     assert stored["payload"]["encrypted_content"] == "[redacted encrypted reasoning]"
     assert stored["payload"]["encrypted_content_redacted"] is True
     assert stored["payload"]["summary"][0]["text"] == "Readable summary"
@@ -133,7 +133,7 @@ def test_append_resumes_without_reparsing(corpus) -> None:
     make_ingestor(settings).run()
     with codex_session.open("ab") as handle:
         handle.write(
-            orjson.dumps(
+            msgspec.json.encode(
                 {
                     "timestamp": "2026-07-18T02:00:04Z",
                     "type": "event_msg",
@@ -161,7 +161,7 @@ def test_raw_provenance_round_trip(corpus) -> None:
     assert raw is not None
     assert raw["available"] is True
     assert raw["valid"] is True
-    assert orjson.loads(raw["raw"])["type"] == "response_item"
+    assert msgspec.json.decode(raw["raw"])["type"] == "response_item"
 
 
 def test_replaced_source_opens_a_revision_without_losing_history(corpus) -> None:
@@ -180,7 +180,7 @@ def test_replaced_source_opens_a_revision_without_losing_history(corpus) -> None
 def test_incomplete_final_line_remains_pending_until_completed(corpus) -> None:
     settings, codex_session, _ = corpus
     make_ingestor(settings).run()
-    partial = orjson.dumps(
+    partial = msgspec.json.encode(
         {
             "timestamp": "2026-07-18T02:00:04Z",
             "type": "event_msg",
@@ -231,7 +231,7 @@ def test_nul_characters_stay_exact_in_raw_bytes_and_are_safe_in_projections(corp
     settings, codex_session, _ = corpus
     with codex_session.open("ab") as handle:
         handle.write(
-            orjson.dumps(
+            msgspec.json.encode(
                 {
                     "timestamp": "2026-07-18T02:00:04Z",
                     "type": "response_item",
@@ -268,7 +268,7 @@ def test_oversized_text_is_complete_and_searchable_in_bounded_fragments(corpus) 
     output = ("large tool evidence: " * 70_000) + "terminal_unique_marker"
     with codex_session.open("ab") as handle:
         handle.write(
-            orjson.dumps(
+            msgspec.json.encode(
                 {
                     "timestamp": "2026-07-18T02:00:04Z",
                     "type": "response_item",
@@ -324,3 +324,124 @@ def test_deterministic_source_shards_cover_the_corpus_once(corpus) -> None:
     with database(settings.database_url, read_only=True) as connection:
         assert connection.execute("SELECT COUNT(*) FROM raw_records").fetchone()[0] == 10
         assert connection.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 10
+
+
+def test_codex_zst_ingestion_supersedes_incomplete_sibling_and_samples_inventory(
+    corpus, tmp_path
+) -> None:
+    import msgspec
+    import zstandard
+
+    from chatreview.inventory import build_inventory
+
+    settings, _, _ = corpus
+    codex_root = tmp_path / "codex_zst"
+    day = codex_root / "sessions" / "2026" / "11" / "15"
+    day.mkdir(parents=True)
+
+    # First ingest an incomplete uncompressed file (no trailing newline).
+    sid_inc = "aaaaaaaa-bbbb-4ccc-8ddd-111111111111"
+    raw_lines = [
+        msgspec.json.encode(
+            {
+                "timestamp": "2026-11-15T01:00:00Z",
+                "type": "session_meta",
+                "payload": {"id": sid_inc, "cwd": "/work/zst-proj"},
+            }
+        ),
+        msgspec.json.encode(
+            {
+                "timestamp": "2026-11-15T01:00:05Z",
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "Recover compressed rollout"}],
+                },
+            }
+        ),
+    ]
+    plain_path = day / f"rollout-{sid_inc}.jsonl"
+    plain_path.write_bytes(raw_lines[0] + b"\n" + raw_lines[1])
+
+    from dataclasses import replace
+
+    zst_settings = replace(settings, codex_root=codex_root, codex_roots=(codex_root,))
+    ingestor = make_ingestor(zst_settings)
+    first = ingestor.run(providers={"codex"})
+    assert first.parse_errors == 0
+    with database(zst_settings.database_url, read_only=True) as connection:
+        row = connection.execute(
+            """
+            SELECT r.status FROM sources s
+            JOIN source_revisions r ON r.id = s.active_revision_id
+            WHERE s.path = ?
+            """,
+            (str(plain_path.resolve(strict=False)),),
+        ).fetchone()
+        assert row is not None and row["status"] == "partial"
+
+    # Now Codex compresses the file to .jsonl.zst and removes the .jsonl.
+    zst_path = day / f"rollout-{sid_inc}.jsonl.zst"
+    cctx = zstandard.ZstdCompressor()
+    zst_path.write_bytes(cctx.compress(b"\n".join(raw_lines) + b"\n"))
+    plain_path.unlink()
+
+    # Inventory deep scan handles .jsonl.zst cleanly.
+    inv = build_inventory(zst_settings, [CodexAdapter(codex_root)], deep=True)
+    assert inv["sample_parse_errors"] == []
+
+    # Re-run ingest: .jsonl.zst completes and supersedes the partial .jsonl revision.
+    second = make_ingestor(zst_settings).run(providers={"codex"})
+    assert second.parse_errors == 0
+    assert second.processed_files == 1
+    with database(zst_settings.database_url, read_only=True) as connection:
+        statuses = {
+            row["path"]: row["status"]
+            for row in connection.execute(
+                """
+                SELECT s.path, r.status FROM sources s
+                JOIN source_revisions r ON r.id = s.active_revision_id
+                WHERE s.provider = 'codex'
+                """
+            ).fetchall()
+        }
+        assert statuses[str(zst_path.resolve(strict=False))] == "complete"
+        assert statuses[str(plain_path.resolve(strict=False))] == "replaced"
+        zst_events = connection.execute(
+            """
+            SELECT COUNT(*) AS n FROM events e
+            JOIN sources s ON s.id = e.source_id
+            WHERE s.path = ?
+            """,
+            (str(zst_path.resolve(strict=False)),),
+        ).fetchone()
+        assert zst_events is not None and zst_events["n"] == 2
+
+    # Repeat run skips the unchanged .jsonl.zst.
+    third = make_ingestor(zst_settings).run(providers={"codex"})
+    assert third.skipped_files == 1
+
+    # Complete uncompressed sibling skips a newly appearing .jsonl.zst.
+    sid_done = "aaaaaaaa-bbbb-4ccc-8ddd-222222222222"
+    done_plain = day / f"rollout-{sid_done}.jsonl"
+    done_plain.write_bytes(raw_lines[0].replace(sid_inc.encode(), sid_done.encode()) + b"\n")
+    make_ingestor(zst_settings).run(providers={"codex"})
+    done_zst = day / f"rollout-{sid_done}.jsonl.zst"
+    done_zst.write_bytes(cctx.compress(done_plain.read_bytes()))
+    done_plain.unlink()
+    fourth = make_ingestor(zst_settings).run(providers={"codex"})
+    assert fourth.processed_files == 0
+    assert fourth.skipped_files == 2
+
+
+def test_archive_fingerprint_preserves_compact_unicode_encoding():
+    from types import SimpleNamespace
+
+    from chatreview.canonical import parsed_event_fingerprint
+    from chatreview.providers.base import stable_hash
+
+    fragment = SimpleNamespace(kind="text", label="résumé", is_error=False, text="test")
+    event = SimpleNamespace(event_type="message", subtype=None, role="user", fragments=[fragment])
+    expected = '["codex","message",null,"user",[["text","résumé",false,"' + stable_hash("test") + '"]]]'
+    assert parsed_event_fingerprint("codex", event) == stable_hash(expected)

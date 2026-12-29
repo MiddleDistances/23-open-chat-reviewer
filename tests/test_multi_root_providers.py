@@ -4,14 +4,14 @@ import os
 import subprocess
 from pathlib import Path
 
-import orjson
+import msgspec
 
 from chatreview.providers import ClaudeAdapter, CodexAdapter, GeminiAdapter, GitAdapter
 
 
 def _write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(orjson.dumps(value) + b"\n")
+    path.write_bytes(msgspec.json.encode(value) + b"\n")
 
 
 def test_codex_discovers_multiple_roots_without_symlink_duplicates(tmp_path: Path) -> None:
@@ -47,6 +47,63 @@ def test_claude_discovers_multiple_roots_without_symlink_duplicates(tmp_path: Pa
     assert adapter.roots == (first_root.resolve(), second_root.resolve())
     assert [source.path for source in adapter.discover()] == sorted(
         (first_session.resolve(), second_session.resolve())
+    )
+
+
+def test_claude_discovers_desktop_cowork_sessions_without_duplicating_audit(tmp_path: Path) -> None:
+    from chatreview.providers.claude import claude_root_has_input
+
+    desktop_root = tmp_path / "Claude"
+    cowork_root = desktop_root / "local-agent-mode-sessions"
+    workspace = cowork_root / "acct-1" / "ws-1"
+
+    # Session with both native .claude/projects JSONL and audit.jsonl -> prefer native, skip audit.
+    native_session_dir = workspace / "local_session_native"
+    native_jsonl = (
+        native_session_dir
+        / ".claude"
+        / "projects"
+        / "-Users-example-coaching"
+        / "1ea5ff11-f77a-459b-96cb-eb2c90353cbb.jsonl"
+    )
+    native_subagent = (
+        native_session_dir
+        / ".claude"
+        / "projects"
+        / "-Users-example-coaching"
+        / "1ea5ff11-f77a-459b-96cb-eb2c90353cbb"
+        / "subagents"
+        / "agent-1.jsonl"
+    )
+    _write_json(native_jsonl, {"type": "user"})
+    _write_json(native_subagent, {"type": "user"})
+    _write_json(native_session_dir / "audit.jsonl", {"type": "user"})
+    _write_json(native_session_dir / "uploads" / "ignored.jsonl", {"type": "user"})
+    _write_json(native_session_dir / "outputs" / "ignored.jsonl", {"type": "user"})
+
+    # Session with only audit.jsonl -> fall back to audit.jsonl.
+    audit_only_dir = workspace / "local_session_audit_only"
+    audit_only_jsonl = audit_only_dir / "audit.jsonl"
+    _write_json(audit_only_jsonl, {"type": "user"})
+
+    # Unrelated Claude Desktop directories must be ignored.
+    _write_json(desktop_root / "claude-code-sessions" / "local_meta.json", {"sessionId": "x"})
+    _write_json(desktop_root / "scratch-workspaces" / "acct-1" / "scratch.jsonl", {"type": "user"})
+    _write_json(desktop_root / "Cache" / "Cache_Data" / "junk.jsonl", {"type": "user"})
+
+    assert claude_root_has_input(desktop_root)
+    assert claude_root_has_input(cowork_root)
+    assert not claude_root_has_input(tmp_path / "empty-dir")
+
+    # Discovering via desktop_root and cowork_root together deduplicates cleanly.
+    sources = ClaudeAdapter([desktop_root, cowork_root]).discover()
+    assert [(source.path, source.source_kind) for source in sources] == sorted(
+        [
+            (native_jsonl.resolve(), "session"),
+            (native_subagent.resolve(), "subagent"),
+            (audit_only_jsonl.resolve(), "session"),
+        ],
+        key=lambda item: str(item[0]),
     )
 
 
@@ -132,7 +189,7 @@ def test_git_prepare_catalogs_and_rereads_multiple_roots(tmp_path: Path) -> None
         str(second_root.resolve()),
     }
 
-    catalog = orjson.loads((archive / "catalog.json").read_bytes())
+    catalog = msgspec.json.decode((archive / "catalog.json").read_bytes())
     assert catalog["root"] == str(first_root.resolve())
     assert catalog["roots"] == [str(first_root.resolve()), str(second_root.resolve())]
 

@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from uuid import UUID, uuid4
 
-import orjson
+import msgspec
 import psycopg
 import pytest
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -17,7 +17,7 @@ def write_jsonl(path: Path, records: list[dict | bytes]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as handle:
         for record in records:
-            handle.write(record if isinstance(record, bytes) else orjson.dumps(record))
+            handle.write(record if isinstance(record, bytes) else msgspec.json.encode(record))
             handle.write(b"\n")
 
 

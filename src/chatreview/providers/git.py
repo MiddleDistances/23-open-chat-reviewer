@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-import orjson
+import msgspec
 
 from chatreview.providers.base import (
     ProviderAdapter,
@@ -140,7 +140,7 @@ class GitAdapter(ProviderAdapter):
             }
             _write_if_changed(
                 self.archive_root / "catalog.json",
-                orjson.dumps(catalog, option=orjson.OPT_SORT_KEYS | orjson.OPT_APPEND_NEWLINE),
+                msgspec.json.encode(catalog, order="sorted") + b"\n",
             )
             return sorted(sources, key=lambda item: str(item.path))
 
@@ -149,8 +149,8 @@ class GitAdapter(ProviderAdapter):
         if not catalog_path.is_file():
             return self.prepare()
         try:
-            catalog = orjson.loads(catalog_path.read_bytes())
-        except (OSError, orjson.JSONDecodeError):
+            catalog = msgspec.json.decode(catalog_path.read_bytes())
+        except (OSError, msgspec.DecodeError):
             return self.prepare()
         if not isinstance(catalog, dict) or not self._catalog_matches_roots(catalog):
             return self.prepare()
@@ -250,7 +250,7 @@ class GitAdapter(ProviderAdapter):
                 artifacts.append(Artifact("git-commit", str(reflog["new_hash"])))
             timestamp = _text(reflog.get("timestamp")) if data.get("workload_eligible") else None
             provider_event_id = "git:reflog:" + stable_hash(
-                orjson.dumps(
+                msgspec.json.encode(
                     [
                         repository_identity,
                         checkout_path,
@@ -537,7 +537,7 @@ def _render_repository(repository: GitRepository, *, owners: dict[str, str]) -> 
     for checkout in sorted(repository.checkouts, key=lambda item: str(item.path)):
         records.extend(_reflog_records(repository, checkout, repo))
     return b"".join(
-        orjson.dumps(record, option=orjson.OPT_SORT_KEYS | orjson.OPT_APPEND_NEWLINE)
+        msgspec.json.encode(record, order="sorted") + b"\n"
         for record in records
     )
 

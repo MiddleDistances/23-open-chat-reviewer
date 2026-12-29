@@ -4,7 +4,7 @@ import { api, queryString, useApi } from "../api";
 import type { Annotation, Label } from "../types";
 import { ErrorNotice, Loading } from "./Common";
 
-export default function AnnotationPanel({ targetType, targetKey }: { targetType: "session" | "event" | "window" | "episode"; targetKey: string }) {
+export default function AnnotationPanel({ targetType, targetKey }: { targetType: "session" | "event" | "window" | "episode" | "workday"; targetKey: string }) {
   const path = `/api/annotations?${queryString({ target_type: targetType, target_key: targetKey })}`;
   const { data: annotations, loading, error, refresh } = useApi<Annotation[]>(path);
   const { data: labels } = useApi<Label[]>("/api/labels");

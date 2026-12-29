@@ -22,6 +22,7 @@ import {
   formatNumber,
   projectName,
 } from "../components/Common";
+import { CopyHandoffButton, buildResumeHandoffPrompt } from "../components/HandoffPrompt";
 import type { ResumeState, ResumeSurface, ResumeSurfaceResponse, Session } from "../types";
 
 type ResumeFilter = "open" | ResumeState | "all";
@@ -323,9 +324,16 @@ function ResumeCard({ surface }: { surface: ResumeSurface }) {
 
       <footer className="resume-card-footer">
         <span><GitBranch size={14} />{surface.repository_url ?? surface.project_name ?? "Unallocated project"}</span>
-        <Link to={`/trace/${surface.root_session_id}`}>
-          Open evidence <ArrowRight size={15} />
-        </Link>
+        <div className="resume-card-actions">
+          <CopyHandoffButton
+            getPrompt={() => buildResumeHandoffPrompt(surface)}
+            label="Copy handoff"
+            className="button button-subtle"
+          />
+          <Link to={`/trace/${surface.root_session_id}`}>
+            Open evidence <ArrowRight size={15} />
+          </Link>
+        </div>
       </footer>
     </article>
   );

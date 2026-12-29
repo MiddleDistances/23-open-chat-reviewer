@@ -15,6 +15,7 @@ import {
   formatNumber,
   projectName,
 } from "../components/Common";
+import { CopyHandoffButton, buildEpisodeHandoffPrompt } from "../components/HandoffPrompt";
 import type { EpisodeDetail, EpisodeStats, EpisodeSummary } from "../types";
 
 export default function EpisodesPage() {
@@ -49,6 +50,7 @@ export default function EpisodesPage() {
         {episode && (
           <>
             <PageHeader eyebrow={episode.evidence_state} title={episode.goal || "Inferred episode without an explicit goal"}>
+              <CopyHandoffButton getPrompt={() => buildEpisodeHandoffPrompt(episode)} label="Copy handoff" />
               <Badge tone={episode.provider}>{episode.provider}</Badge>
             </PageHeader>
             <div className="episode-detail-grid">

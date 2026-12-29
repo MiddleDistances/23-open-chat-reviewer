@@ -5,7 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import UUID
 
-import orjson
+import msgspec
 
 from chatreview.api import create_app
 from chatreview.db import database
@@ -71,7 +71,7 @@ def test_episode_derivation_canonicalizes_echoes_and_preserves_evidence(corpus) 
     settings, codex_session, _ = corpus
     with codex_session.open("ab") as handle:
         handle.write(
-            orjson.dumps(
+            msgspec.json.encode(
                 {
                     "timestamp": "2026-07-18T02:00:04Z",
                     "type": "response_item",
@@ -137,7 +137,7 @@ def test_episode_derivation_rebuilds_only_the_changed_session(corpus) -> None:
 
     with codex_session.open("ab") as handle:
         handle.write(
-            orjson.dumps(
+            msgspec.json.encode(
                 {
                     "timestamp": "2026-07-18T02:00:05Z",
                     "type": "response_item",
@@ -234,7 +234,7 @@ def test_repeated_identical_goals_remain_distinct_episodes(corpus) -> None:
                 },
             ]
             for record in records:
-                handle.write(orjson.dumps(record) + b"\n")
+                handle.write(msgspec.json.encode(record) + b"\n")
     _ingestor(settings).run()
     summary = EpisodeBuilder(settings).run()
     assert summary.episodes == 4
@@ -267,7 +267,7 @@ def test_successful_tool_output_containing_error_code_is_not_failure_evidence(co
                 },
             },
         ]:
-            handle.write(orjson.dumps(record) + b"\n")
+            handle.write(msgspec.json.encode(record) + b"\n")
     _ingestor(settings).run()
     summary = EpisodeBuilder(settings).run()
     assert summary.error_episodes == 2
@@ -375,7 +375,7 @@ def test_claude_subagent_file_is_segmented_as_an_independent_track(corpus) -> No
     ]
     with subagent.open("wb") as handle:
         for record in records:
-            handle.write(orjson.dumps(record) + b"\n")
+            handle.write(msgspec.json.encode(record) + b"\n")
 
     _ingestor(settings).run()
     summary = EpisodeBuilder(settings).run()
